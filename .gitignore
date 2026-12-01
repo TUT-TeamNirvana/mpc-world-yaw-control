@@ -1,0 +1,42 @@
+# Duplicate files
+*(*)*
+
+# MATLAB files
+application/chassis/matlab_balance/slprj/
+*/slprj/
+*/codegen/
+*.prj
+
+# Generated build and editor files
+*.bak
+*.lst
+*.obj
+*.tmp
+*.TMP
+*.o
+*.d
+*.dep
+*.htm
+~*
+*.map
+*JLinkLog.txt
+.vscode/tags
+*.hex
+*.lnk
+
+*.ini
+
+# Local CMake firmware/test output and IDE cache
+/build/
+/cmake-build-*/
+/.idea/
+*.log
+*.elf
+*.bin
+*.su
+/logs/
+/dist/
+__pycache__/
+
+# Agent/alternate build dirs (not tracked)
+/build-*/
