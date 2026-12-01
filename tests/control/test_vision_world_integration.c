@@ -17,6 +17,7 @@
 uint32_t DWT_GetCycleCount(void){return 0;}
 float DWT_GetDeltaT(uint32_t *value){(void)value;return 0.01f;}
 float LingzuPitchJointPosition(void){return 0.1f;}
+uint32_t HAL_GetTick(void){return double_yaw.now;}
 bool WorldPitchConfigValid(const WorldPitchConfig *c)
 { return c && c->calibrated && c->angle_kp > 0 && c->joint_margin > 0; }
 void WorldPitchReset(WorldPitchState *s){ if(s) memset(s,0,sizeof(*s)); }
@@ -47,8 +48,10 @@ int main(void)
     double_yaw.pc.command.big_yaw_yaw=0.4f;
     double_yaw.pc.command.big_yaw_pitch=0.2f;
     double_yaw.imu_yaw_angle=0.3f;
+    /* world_pose 无效：退回相对角锁存。 */
     assert(ApplyVisionCommand());
     assert(fabsf(double_yaw.big_target-0.9f)<1e-6f);
+    assert(!double_yaw.search_world_goal_valid);
     assert(fabsf(double_yaw.small_target-double_yaw.imu_yaw_angle)<1e-6f);
     assert(double_yaw.speed_feedforward==0 && !double_yaw.world_selected);
     double_yaw.feedback.relative_angle=0.7f;
@@ -56,12 +59,19 @@ int main(void)
     assert(fabsf(double_yaw.big_target-0.9f)<1e-6f); /* duplicate is not accumulated */
     double_yaw.pc.command.big_yaw_yaw=0.2f;
     assert(ApplyVisionCommand());assert(fabsf(double_yaw.big_target-0.9f)<1e-6f);
+    /* world_pose 有效：锁存世界目标（仍由 relative + cmd 得到首拍 big_target）。 */
+    double_yaw.world_pose_valid=true;
+    double_yaw.world_pose=(WorldYawPose){.joint_jacobian=1,.yaw=0.2f,.yaw_rate=1,.platform_yaw=0.1f};
+    double_yaw.feedback.relative_angle=0.5f;
+    double_yaw.pc.command.big_yaw_yaw=0.35f;
+    assert(ApplyVisionCommand());
+    assert(double_yaw.search_world_goal_valid);
+    assert(fabsf(double_yaw.search_world_goal-0.45f)<1e-6f);
+    assert(fabsf(double_yaw.big_target-0.85f)<1e-6f);
     double_yaw.pc.command.mode=SP_VISION_AIM_FIRE;
     double_yaw.pc.command.yaw=0.2f;
     double_yaw.pc.command.yaw_vel=1;
     double_yaw.pc.command.yaw_acc=2;
-    double_yaw.world_pose_valid=true;
-    double_yaw.world_pose=(WorldYawPose){.joint_jacobian=1,.yaw=0.2f,.yaw_rate=1,.platform_yaw=0.1f};
     double_yaw.motor_speed=1;double_yaw.dt=0.01f;double_yaw.active=true;
     for(unsigned i=0;i<3;i++) {
         double_yaw.pc.command_count=i+1;
@@ -70,6 +80,7 @@ int main(void)
         assert(ApplyVisionCommand());
     }
     assert(double_yaw.world_selected && double_yaw.world_output.tracking);
+    assert(!double_yaw.search_latched && !double_yaw.search_world_goal_valid);
     assert(fabsf(double_yaw.world_output.inertia_ff) >= 40.0f - 1e-3f);
     GimbalConsole();assert(double_yaw.output==double_yaw.world_output.voltage);
     double_yaw.now+=30;
@@ -81,6 +92,20 @@ int main(void)
     double_yaw.encoder_angle=0.25f;
     double_yaw.pc.command.mode=SP_VISION_SEARCH;
     assert(ApplyVisionCommand());assert(!double_yaw.world_selected);
-    assert(fabsf(double_yaw.small_target-(double_yaw.imu_yaw_angle-0.25f))<1e-6f);
-    puts("PASS vision integration: search recenter/latch, world v/a, stale hold and IMU fault");
+    /* Mode3：小 yaw 水平冻结，不走 enc→0。 */
+    assert(fabsf(double_yaw.small_target-double_yaw.imu_yaw_angle)<1e-6f);
+
+    /* 左下：仍授权跟随；AIM_FIRE 也不得开火。左上：取消授权。 */
+    double_yaw.rc.rc.s[RC_SW_LEFT]=RC_SW_DOWN;
+    double_yaw.world_pose_valid=true;
+    double_yaw.pc.command.mode=SP_VISION_AIM_FIRE;
+    double_yaw.pc.command_count++;
+    double_yaw.now=double_yaw.pc.command_received_ms=double_yaw.feedback.received_ms=2000;
+    assert(ApplyVisionCommand());
+    assert(double_yaw.world_selected);
+    assert(!GimbalVisionFireAllowed());
+    double_yaw.rc.rc.s[RC_SW_LEFT]=RC_SW_UP;
+    assert(!ApplyVisionCommand());
+
+    puts("PASS vision integration: search world-goal latch, world v/a, stale hold and IMU fault");
 }

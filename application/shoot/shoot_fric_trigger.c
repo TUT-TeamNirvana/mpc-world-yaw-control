@@ -20,7 +20,7 @@
 
 #define SHOOT_SINGLE_HOLD_TIME_MS 180U
 
-/* M2006 + C610 退弹保护：速度环限幅 9000，反馈转矩电流 |curr|>8800 持续确认后反转退 1 格（45°）。 */
+/* M2006 + C610 退弹保护：速度环限幅 9000，反馈转矩电流 |curr|>8800 持续确认后反转退 1 格。 */
 #define SHOOT_JAM_MIN_TARGET_SPEED     (500.0f * 2.0f * SHOOT_PI / 60.0f)
 #define SHOOT_JAM_LOW_SPEED            (120.0f * 2.0f * SHOOT_PI / 60.0f)
 #define SHOOT_JAM_LOAD_RAW             8800.0f
@@ -28,7 +28,7 @@
 #define SHOOT_JAM_CONFIRM_MS           60U
 #define SHOOT_JAM_MAX_MOTION_RAD       \
     (512.0f * 2.0f * SHOOT_PI / (8192.0f * TRIGGER_MOTOR_REDUCTION_RATIO))
-#define SHOOT_JAM_BACKOFF_ANGLE_RAD    (SHOOT_PI / 4.0f)
+#define SHOOT_JAM_BACKOFF_ANGLE_RAD    (2.0f * SHOOT_PI / (fp32)BULLET_NUM)
 #define SHOOT_JAM_BACKOFF_TOLERANCE    (SHOOT_PI / 180.0f)
 #define SHOOT_JAM_BACKOFF_MAX_SPEED    (1500.0f * 2.0f * SHOOT_PI / 60.0f)
 #define SHOOT_JAM_BACKOFF_MIN_SPEED    (150.0f * 2.0f * SHOOT_PI / 60.0f)
@@ -349,8 +349,11 @@ void ShootSetMode(void)
         SHOOT.rc->rc.s[SHOOT_MODE_CHANNEL] : RC_SW_DOWN;
     const bool mouse_left = VISION_REMOTE_INTERLOCK_ENABLE && SHOOT.rc != NULL &&
         SHOOT.rc->mouse.press_l != 0;
+    /* 左中才武装发射；左下只跟随视觉，禁止 visual_track 旁路使能。 */
+    const bool shoot_armed = !VISION_REMOTE_INTERLOCK_ENABLE ||
+        switch_is_mid(shoot_switch);
 
-    if (visual_track || !VISION_REMOTE_INTERLOCK_ENABLE || switch_is_mid(shoot_switch)) {
+    if (shoot_armed) {
         ShootEnable(true);
         ShootArm(true);
 
@@ -369,7 +372,8 @@ void ShootSetMode(void)
         const bool auto_continuous = visual_fire;
         ShootRequestContinuous(manual_continuous || auto_continuous);
     } else {
-        /* 左拨杆只有中档使能发射机构；下档明确失能，上档保留并安全失能。 */
+        /* 左下=只跟瞄不发弹；左上=键鼠且发射失能。 */
+        (void)visual_track;
         ShootEnable(false);
     }
 
@@ -436,8 +440,9 @@ void ShootHandleException(void)
              vision.command.mode == SP_VISION_AIM_FIRE);
     }
 #endif
+    /* 不用 visual_track 旁路：左下跟瞄时发射必须保持失能。 */
+    (void)visual_track;
     const bool remote_interlock_ok = !VISION_REMOTE_INTERLOCK_ENABLE ||
-        visual_track ||
         (!toe_is_error(DBUS_TOE) && SHOOT.rc != NULL &&
          switch_is_mid(SHOOT.rc->rc.s[SHOOT_MODE_CHANNEL]));
 

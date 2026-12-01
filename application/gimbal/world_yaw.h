@@ -19,6 +19,10 @@
  * vision/MPC first- and second-derivative feedforward. */
 #define WORLD_YAW_REFERENCE_MAX_AGE_MS 30U
 #define WORLD_YAW_RECOVERY_FRAMES 3U
+/* 惯性前馈电压上限，防止视觉异常 accel / 换向尖峰打满 6020。 */
+#ifndef WORLD_YAW_INERTIA_FF_MAX
+#define WORLD_YAW_INERTIA_FF_MAX 1500.0f
+#endif
 typedef struct {
     float yaw, yaw_rate, pitch, pitch_rate, platform_yaw, joint_jacobian;
     float pitch_yaw_offset;

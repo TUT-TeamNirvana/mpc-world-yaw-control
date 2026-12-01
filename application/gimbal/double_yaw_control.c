@@ -24,6 +24,8 @@
 #include "gimbal.h"
 #include "motor.h"
 #include "pitch_test.h"
+#include "ff_acc_sign_test.h"
+#include "ff_vel_sign_test.h"
 #if PC_LINK_ENABLE
 #include "pc_usb_link.h"
 #include "world_yaw_calibration.h"
@@ -569,9 +571,10 @@ void GimbalObserver(void)
 static bool VisionAuthorized(void)
 {
 #if VISION_REMOTE_INTERLOCK_ENABLE
-    /* 无鼠标右键时：左拨杆中位即授权自瞄；有键鼠后再加 press_r 互锁。 */
+    /* 左中=自瞄可发弹；左下=只跟瞄不发弹；左上=键鼠不授权。 */
+    const uint16_t left = double_yaw.rc.rc.s[RC_SW_LEFT];
     return double_yaw.rc_online &&
-        switch_is_mid(double_yaw.rc.rc.s[RC_SW_LEFT]);
+        (switch_is_mid(left) || switch_is_down(left));
 #else
     /* 临时视觉联调：合法且未超时的MiniPC指令无需遥控器授权。 */
     return true;
@@ -705,13 +708,20 @@ static bool ApplyVisionCommand(void)
             WORLD_YAW_REFERENCE_MAX_AGE_MS;
         if (!double_yaw.world_alignment_valid && double_yaw.world_pose_valid && lower_fresh)
             double_yaw.world_alignment_valid = true;
+        /* ka=0 时禁止把视觉 acc 送进外推（否则仍会抬 rate_ref，前馈名义关闭仍咔哒）。 */
+        const float yaw_acc_cmd = (DOUBLE_YAW_VISION_YAW_ACC_FF_KA > 0.0f)
+                                      ? command->yaw_acc
+                                      : 0.0f;
+        const float pitch_acc_cmd = (DOUBLE_YAW_VISION_PITCH_ACC_FF_KA > 0.0f)
+                                        ? command->pitch_acc
+                                        : 0.0f;
         const WorldYawInput input = {
             .now_ms=double_yaw.now, .received_ms=double_yaw.pc.command_received_ms,
             .frame=double_yaw.pc.command_count, .dt=double_yaw.dt,
-            /* 角速度前馈 kv；角加速度经 WorldYaw.j_yaw(=YAW_ACC_FF_KA) 进惯性前馈。 */
+            /* 角速度前馈 yaw_kv；角加速度经 WorldYaw.j_yaw(=YAW_ACC_FF_KA) 进惯性前馈。 */
             .angle=command->yaw,
-            .rate=DOUBLE_YAW_VISION_VEL_FF_KV * command->yaw_vel,
-            .accel=command->yaw_acc,
+            .rate=DOUBLE_YAW_VISION_YAW_VEL_FF_KV * command->yaw_vel,
+            .accel=yaw_acc_cmd,
             .joint_angle=double_yaw.encoder_angle, .joint_rate=double_yaw.motor_speed,
             .command_valid=aiming,
             .feedback_valid=double_yaw.world_pose_valid && double_yaw.world_alignment_valid &&
@@ -723,12 +733,12 @@ static bool ApplyVisionCommand(void)
          * 大 Yaw 仍由 UpdateBigYawTarget 按编码器角归中。 */
         if (double_yaw.world_pose_valid) {
             if (aiming) {
-                /* Pitch：kv 缩放角速度；加速度经 j_pitch(=PITCH_ACC_FF_KA)→MIT 力矩前馈。 */
+                /* Pitch：pitch_kv 缩放角速度；加速度经 j_pitch(=PITCH_ACC_FF_KA)→MIT 力矩前馈。 */
                 RunWorldPitchCommand(
                     DOUBLE_YAW_VISION_PITCH_SIGN * command->pitch,
-                    DOUBLE_YAW_VISION_VEL_FF_KV *
+                    DOUBLE_YAW_VISION_PITCH_VEL_FF_KV *
                         DOUBLE_YAW_VISION_PITCH_SIGN * command->pitch_vel,
-                    DOUBLE_YAW_VISION_PITCH_SIGN * command->pitch_acc,
+                    DOUBLE_YAW_VISION_PITCH_SIGN * pitch_acc_cmd,
                     true, true);
                 double_yaw.manual_pitch_imu_ref =
                     double_yaw.world_pitch_output.angle_reference;
@@ -1067,6 +1077,14 @@ void GimbalReference(void)
             double_yaw.axis_target = double_yaw.imu_yaw_angle;
             PID_clear(&double_yaw.angle_pid);
             PID_clear(&double_yaw.speed_pid);
+            /* 退出自瞄时 pitch 参考咬住当前 IMU，避免卡在未追到的旧 angle_ref。 */
+            if (double_yaw.world_pose_valid) {
+                double_yaw.manual_pitch_imu_ref = double_yaw.world_pose.pitch;
+                double_yaw.manual_pitch_imu_ref_valid = true;
+            }
+            WorldPitchReset(&double_yaw.world_pitch);
+            memset(&double_yaw.world_pitch_output, 0,
+                   sizeof(double_yaw.world_pitch_output));
         }
         double_yaw.search_latched = false;
         double_yaw.last_visual_mode = SP_VISION_IDLE;
@@ -1123,7 +1141,14 @@ void GimbalConsole(void)
     }
 #if PC_LINK_ENABLE
     else if (double_yaw.active && double_yaw.world_selected) {
-        double_yaw.output = double_yaw.world_output.valid ? double_yaw.world_output.voltage : 0;
+        /* 世界系电压指令限斜率，抑制进自瞄/换目标时的 6020 咔哒。 */
+        float v = double_yaw.world_output.valid ? double_yaw.world_output.voltage : 0.0f;
+        const float dt = fmaxf(double_yaw.dt, 0.001f);
+        const float max_dv = 12000.0f * dt;
+        const float dv = v - double_yaw.output;
+        if (dv > max_dv) v = double_yaw.output + max_dv;
+        else if (dv < -max_dv) v = double_yaw.output - max_dv;
+        double_yaw.output = v;
     }
 #endif
     else if (double_yaw.active) {
@@ -1183,8 +1208,23 @@ void GimbalSendCmd(void)
 {
     /* 小 Yaw 使用 4 电机分组发送，先按 ID 定位到对应槽位写入电流指令。 */
     int16_t slots[4] = {0};
-    slots[(DOUBLE_YAW_SMALL_ID - 1U) % 4U] =
-        (int16_t)(DOUBLE_YAW_SMALL_DIRECTION * double_yaw.output);
+#if FF_ACC_SIGN_TEST_ENABLE || FF_VEL_SIGN_TEST_ENABLE
+    int16_t ff_yaw_slot = 0;
+    bool ff_test_own = false;
+#if FF_ACC_SIGN_TEST_ENABLE
+    if (!ff_test_own) ff_test_own = FfAccSignTestControlStep(&ff_yaw_slot);
+#endif
+#if FF_VEL_SIGN_TEST_ENABLE
+    if (!ff_test_own) ff_test_own = FfVelSignTestControlStep(&ff_yaw_slot);
+#endif
+    if (ff_test_own)
+        slots[(DOUBLE_YAW_SMALL_ID - 1U) % 4U] = ff_yaw_slot;
+    else
+#endif
+    {
+        slots[(DOUBLE_YAW_SMALL_ID - 1U) % 4U] =
+            (int16_t)(DOUBLE_YAW_SMALL_DIRECTION * double_yaw.output);
+    }
     /* ID<=4 用 0x1FF(电调组1)，ID>4 用 0x2FF(电调组2)，一次性下发 4 槽电流。 */
     const HAL_StatusTypeDef motor_tx = CanCmdDjiMotorChecked(
         DOUBLE_YAW_SMALL_CAN, DOUBLE_YAW_SMALL_ID <= 4U ? 0x1FFU : 0x2FFU,
@@ -1200,42 +1240,75 @@ void GimbalSendCmd(void)
         PID_clear(&double_yaw.speed_pid);
     }
 
-#if PITCH_LIMIT_TEST_ENABLE
-    /* 机械限位标定：旁路正常 pitch 控制，被动读编码器极值。 */
-    PitchLimitTestControlStep();
-#else
-    /* Pitch：IMU EKF 外环 + MPC/遥控参考；MIT 仅执行。无有效姿态时退回关节目标。 */
-    LingzuPitchSetLinkOnline(true);
-    /* 姿态无效时关节环保持上电位置，避免用编码器零点代替 IMU 水平。 */
+#if FF_ACC_SIGN_TEST_ENABLE || FF_VEL_SIGN_TEST_ENABLE
+    if (ff_test_own) {
+        /* pitch/yaw 已由 app_test/ff_*_sign_test.c 接管（须整块 else，避免只绑首句）。 */
+    } else
+#endif
     {
-        static bool pitch_joint_synced;
-        if (!LingzuPitchMitReady()) {
-            pitch_joint_synced = false;
-        } else if (!pitch_joint_synced) {
-            double_yaw.pitch_target_joint = LingzuPitchJointPosition();
-            pitch_joint_synced = true;
+#if PITCH_LIMIT_TEST_ENABLE
+        /* 机械限位标定：旁路正常 pitch 控制，被动读编码器极值。 */
+        PitchLimitTestControlStep();
+#else
+        /* Pitch：IMU EKF 外环 + MPC/遥控参考；MIT 仅执行。无有效姿态时退回关节目标。 */
+        LingzuPitchSetLinkOnline(true);
+        /* 姿态无效时关节环保持上电位置，避免用编码器零点代替 IMU 水平。 */
+        {
+            static bool pitch_joint_synced;
+            if (!LingzuPitchMitReady()) {
+                pitch_joint_synced = false;
+            } else if (!pitch_joint_synced) {
+                double_yaw.pitch_target_joint = LingzuPitchJointPosition();
+                pitch_joint_synced = true;
+            }
         }
-    }
 #if PC_LINK_ENABLE
-    if (double_yaw.pitch_imu_cmd_active && double_yaw.world_pitch_output.valid) {
-        /* 掉回关节环时保持 IMU 已经到达的位置，而不是上电时的下垂角。 */
-        double_yaw.pitch_target_joint = LingzuPitchJointPosition();
-        LingzuPitchSetImuTrack(double_yaw.world_pitch_output.imu_error,
-                               double_yaw.world_pitch_output.rate_cmd,
-                               double_yaw.world_pitch_output.torque_ff);
-    } else {
+        {
+            static float sent_rate_cmd;
+            static float sent_torque_ff;
+            static bool pitch_cmd_slew_init;
+            if (double_yaw.pitch_imu_cmd_active &&
+                double_yaw.world_pitch_output.valid) {
+                /* 掉回关节环时保持 IMU 已经到达的位置，而不是上电时的下垂角。 */
+                double_yaw.pitch_target_joint = LingzuPitchJointPosition();
+                /* rate/tff 再限一次斜率，避免进自瞄或目标跳变时 EL05 咔哒。 */
+                float rate_cmd = double_yaw.world_pitch_output.rate_cmd;
+                float torque_ff = double_yaw.world_pitch_output.torque_ff;
+                const float dt = fmaxf(double_yaw.dt, 0.001f);
+                const float max_dr = 8.0f * dt;
+                const float max_dtq = 1.5f * dt;
+                if (!pitch_cmd_slew_init) {
+                    sent_rate_cmd = rate_cmd;
+                    sent_torque_ff = torque_ff;
+                    pitch_cmd_slew_init = true;
+                } else {
+                    const float dr = rate_cmd - sent_rate_cmd;
+                    if (dr > max_dr) rate_cmd = sent_rate_cmd + max_dr;
+                    else if (dr < -max_dr) rate_cmd = sent_rate_cmd - max_dr;
+                    const float dq = torque_ff - sent_torque_ff;
+                    if (dq > max_dtq) torque_ff = sent_torque_ff + max_dtq;
+                    else if (dq < -max_dtq) torque_ff = sent_torque_ff - max_dtq;
+                }
+                sent_rate_cmd = rate_cmd;
+                sent_torque_ff = torque_ff;
+                LingzuPitchSetImuTrack(double_yaw.world_pitch_output.imu_error,
+                                       rate_cmd, torque_ff);
+            } else {
+                pitch_cmd_slew_init = false;
+                LingzuPitchClearImuTrack();
+                LingzuPitchSetJointTarget(double_yaw.pitch_target_joint);
+                LingzuPitchSetJointVelocity(double_yaw.pitch_velocity_joint);
+            }
+        }
+#else
         LingzuPitchClearImuTrack();
         LingzuPitchSetJointTarget(double_yaw.pitch_target_joint);
         LingzuPitchSetJointVelocity(double_yaw.pitch_velocity_joint);
+#endif
+        LingzuPitchStep(true, true,
+            double_yaw.rc_online ? double_yaw.rc.rc.ch[DOUBLE_YAW_PITCH_RC_CHANNEL] : 0);
+#endif
     }
-#else
-    LingzuPitchClearImuTrack();
-    LingzuPitchSetJointTarget(double_yaw.pitch_target_joint);
-    LingzuPitchSetJointVelocity(double_yaw.pitch_velocity_joint);
-#endif
-    LingzuPitchStep(true, true,
-        double_yaw.rc_online ? double_yaw.rc.rc.ch[DOUBLE_YAW_PITCH_RC_CHANNEL] : 0);
-#endif
 
     /* 只发布控制快照；0x550/0x551编码、序号和实际CAN发送由通信任务负责。 */
     BoardLinkPublishNavigation(&double_yaw.navigation);   // 底盘系导航速度 → 下板
@@ -1268,7 +1341,10 @@ void GimbalSendCmd(void)
 bool GimbalVisionFireAllowed(void)
 {
 #if PC_LINK_ENABLE
-    return double_yaw.active && double_yaw.world_selected &&
+    /* 仅左中允许视觉开火；左下跟瞄时即使 mode=2 也返回 false。 */
+    const bool stick_fire_ok = !VISION_REMOTE_INTERLOCK_ENABLE ||
+        (double_yaw.rc_online && switch_is_mid(double_yaw.rc.rc.s[RC_SW_LEFT]));
+    return stick_fire_ok && double_yaw.active && double_yaw.world_selected &&
         double_yaw.world_output.fire_allowed &&
         double_yaw.pc.command_valid && double_yaw.pc.command.mode == SP_VISION_AIM_FIRE &&
         (uint32_t)(HAL_GetTick()-double_yaw.pc.command_received_ms)<WORLD_YAW_REFERENCE_MAX_AGE_MS &&

@@ -24,7 +24,7 @@
 #ifndef PC_LINK_ENABLE
 #define PC_LINK_ENABLE 0  // 暂停RK3588 MiniPC视觉链路，云台使用遥控器控制
 #endif
-#define VISION_REMOTE_INTERLOCK_ENABLE 1   // 遥控器在线+左拨杆中位授权自瞄（暂不要求右键）
+#define VISION_REMOTE_INTERLOCK_ENABLE 1   // 遥控在线：左中自瞄+可发弹；左下只跟瞄不发弹；左上不授权
 #define PITCH_OFFLINE_PROTECTION_ENABLE 1  // Pitch运行后反馈超时触发停机并自动重新使能
 #ifndef PC_AIM_ENABLE
 #define PC_AIM_ENABLE 0  // 双Yaw直接使用目标XYZ平面解算
@@ -182,8 +182,8 @@
 #define MAX_OUT_CHASSIS_FOLLOW_GIMBAL (9.0f)
 
 /* 遥控映射：右拨杆下=底盘不跟随、中=底盘跟随、上=小陀螺；
- * 左拨杆下=发射机构失能、中=发射机构使能。左摇杆平移量由上板
- * 按小Yaw坐标系旋转到底盘坐标系后，通过CAN2下发。 */
+ * 左拨杆上=键鼠（不授权自瞄）、中=自瞄+发射使能、下=只跟随视觉不发弹。
+ * 左摇杆平移量由上板按小Yaw坐标系旋转到底盘坐标系后，通过CAN2下发。 */
 #define CHASSIS_RC_DEADLINE (30.0f)
 #define CHASSIS_RC_MAX_RANGE (660.0f)
 #define CHASSIS_RC_MAX_SPEED (2.0f)     // m/s，保留原轮径/减速比，需实测校核
@@ -302,8 +302,9 @@
 #define DOUBLE_YAW_PITCH_RC_MAX_RATE 4.00f
 /* 距软限位该余量内，出界方向速度按剩余行程线性衰减到 0。 */
 #define GIMBAL_PITCH_LIMIT_MARGIN (0.080f)
-/* MIT 关节速度指令上限（含视觉速度前馈）；遥控仍受上面 RC_MAX_RATE 限制。 */
-#define DOUBLE_YAW_PITCH_JOINT_VEL_MAX 5.0f
+/* MIT 关节速度指令上限（含视觉速度前馈 / IMU rate_cmd）；遥控仍受 RC_MAX_RATE 限制。
+ * 需 ≥ world_pitch.world_rate_max，否则外环余量被灵足夹死。 */
+#define DOUBLE_YAW_PITCH_JOINT_VEL_MAX 7.0f
 //yaw pid parameters ---------------------
 #define DOUBLE_YAW_REFERENCE_SLEW 9.1f// 角度环 slew 系数
 #define DOUBLE_YAW_SPEED_MAX 7.8f// 速度环输出上限(最大角速度)
@@ -331,12 +332,18 @@
  * 关节正方向为物理抬头，与 FLU pitch 反号（IMU_TO_JOINT = -1）。 */
 #define DOUBLE_YAW_VISION_PITCH_SIGN (1.0f)
 #define DOUBLE_YAW_PITCH_IMU_TO_JOINT_SIGN (-1.0f)
-/* 视觉 MPC 层级前馈（世界系 AIM 使用）：
- *   kv → 缩放 yaw_vel / pitch_vel 再送入 WorldYaw / WorldPitch
- *   yaw ka → WorldYaw.j_yaw（GM6020 电压单位/(rad/s^2)）
- *   pitch ka → WorldPitch.j_pitch（MIT 力矩 N·m/(rad/s^2)）
- * kv 理论值 1.0；ka 默认 0，实车从小往大调。 */
-#define DOUBLE_YAW_VISION_VEL_FF_KV (1.0f)
+/* 视觉 MPC 层级前馈（世界系 AIM mode 1/2；单位 rad / rad/s / rad/s²）：
+ *   yaw/pitch kv 分开：缩放 yaw_vel / pitch_vel（建议各自 ≤1）
+ *   yaw ka → WorldYaw.j_yaw（GM6020 电压单位/(rad/s^2)，非 CAD kg·m²）
+ *            inertia_ff = ka*yaw_acc + ka*d(ω_tgt)/dt，|iff|≤1500
+ *   pitch ka → WorldPitch.j_pitch（N·m/(rad/s^2)=等效 J；CAD≈0.022）
+ *              torque_ff = ka*pitch_acc（IMU 系）；Lingzu *IMU_TO_JOINT→关节系
+ *              |tff|≤1.5 N·m；限位出界方向清零 vel/acc FF
+ * 符号：yaw 左+；pitch 下+上-；pitch 角/速/加同号映射，禁止只反位置环。
+ * 咔哒/冲击：ka/kv 全 0 作基线；无咔哒再开小 kv，最后才开 ka。
+ * 2026-12-01：kv 二轮上调（日志仍常 st=5 / 大误差后掉 mode0）；ka 仍 0。 */
+#define DOUBLE_YAW_VISION_YAW_VEL_FF_KV (0.70f)
+#define DOUBLE_YAW_VISION_PITCH_VEL_FF_KV (0.55f)
 #define DOUBLE_YAW_VISION_YAW_ACC_FF_KA (0.0f)
 #define DOUBLE_YAW_VISION_PITCH_ACC_FF_KA (0.0f)
 #define DOUBLE_YAW_GYRO_VARIANCE 0.00001f
@@ -357,8 +364,10 @@
 /* Pitch：私有协议通信类型 0x01 五参数运控闭环。 */
 #define GIMBAL_PITCH_MOTION_POS_REF (0.08726646f)  // rad，5 deg
 #define GIMBAL_PITCH_MOTION_VEL_REF (0.0f)         // rad/s
+/* MIT 内环：IMU 模式 next≈当前角，主要靠 kd 跟 rate_cmd。
+ * 2026-12-01：vision mode=0 时 hold 微抖 → 略增 kd 抑噪声放大。 */
 #define GIMBAL_PITCH_MOTION_KP (45.0f)
-#define GIMBAL_PITCH_MOTION_KD (4.5f)
+#define GIMBAL_PITCH_MOTION_KD (6.5f)
 /* 常值偏置（重力模型之外）；有公式补偿时一般为 0。 */
 #define GIMBAL_PITCH_MOTION_TORQUE_FF (0.0f)
 /* CAD 重力补偿（转轴 = 输出坐标系 X，g = −Z）：
@@ -372,9 +381,9 @@
 
 /*-------------------- Shoot --------------------*/
 //physical parameters ---------------------
-#define FRIC_RADIUS 0.03f  // (m)摩擦轮半径
+#define FRIC_RADIUS 0.025f  // (m)摩擦轮半径 2.5 cm
 #define SHOOT_PI 3.14159265358979f
-#define BULLET_NUM 8                         // 定义拨弹盘容纳弹丸个数
+#define BULLET_NUM 10                        // 定义拨弹盘容纳弹丸个数
 #define GUN_NUM 1                            // 定义枪管个数（一个枪管2个摩擦轮）
 #define TRIGGER_REDUCTION_RATIO 1.0f         // M2006 输出轴到拨弹盘的外部传动比
 #define TRIGGER_MOTOR_REDUCTION_RATIO 36.0f  // M2006 内置减速比
@@ -400,11 +409,12 @@
 
 //电机std_id
 #define STD_ID 0x200
-//单环拨弹速度
-#define TRIGGER_SPEED (800.0f)
-#define SHOOT_DEFAULT_FREQUENCY                             \
-    (TRIGGER_SPEED * BULLET_NUM * TRIGGER_REDUCTION_RATIO / \
-     (2.0f * SHOOT_PI * TRIGGER_MOTOR_REDUCTION_RATIO))
+// 默认弹频（Hz）；TRIGGER_SPEED 为对应拨弹电机轴角速度 (rad/s)
+#define SHOOT_DEFAULT_FREQUENCY (25.0f)
+#define TRIGGER_SPEED                                           \
+    (SHOOT_DEFAULT_FREQUENCY * 2.0f * SHOOT_PI                   \
+     * TRIGGER_MOTOR_REDUCTION_RATIO                            \
+     / (BULLET_NUM * TRIGGER_REDUCTION_RATIO))
 //摩擦轮速度
 #define FRIC_R_SPEED (686.0f)
 #define FRIC_L_SPEED (-686.0f)

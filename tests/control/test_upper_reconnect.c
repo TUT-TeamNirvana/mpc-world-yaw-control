@@ -276,7 +276,7 @@ int main(void)
                             2.0f * DOUBLE_YAW_PI)) < 0.0001f);
 
 #if PC_LINK_ENABLE
-    /* SEARCH 锁存后进入小陀螺：禁止回中，底盘角速度与大 Yaw 目标反向补偿。 */
+    /* Mode3：锁存世界目标；platform_yaw 变而指令不变时，相对 big_target 跟着改。 */
     PrimeUpperReady();
     mouse_press_r = 1U;
     left_switch = RC_SW_MID;
@@ -288,17 +288,51 @@ int main(void)
     mock_pc.command.big_yaw_pitch = 0.1f;
     /* Observer 才读 USB；本测试只跑 Reference，直接注入快照。 */
     double_yaw.pc = mock_pc;
+    double_yaw.world_pose_valid = true;
+    double_yaw.world_pose.platform_yaw = 0.2f;
     GimbalReference();
     assert(double_yaw.search_latched);
+    assert(double_yaw.search_world_goal_valid);
+    assert(fabsf(remainderf(double_yaw.search_world_goal - 0.7f,
+                            2.0f * DOUBLE_YAW_PI)) < 0.0001f);
     assert(fabsf(double_yaw.big_target -
                  (double_yaw.feedback.relative_angle + 0.5f)) < 0.0001f);
-    const float search_big_target = double_yaw.big_target;
-    double_yaw.encoder_angle = 0.35f; /* 若误走回中，目标会继续增大 */
+    assert(fabsf(double_yaw.small_target - double_yaw.imu_yaw_angle) < 0.0001f);
+    const float latched_world_goal = double_yaw.search_world_goal;
+    double_yaw.encoder_angle = 0.35f; /* 若误走编码器归中，会盖掉扫描目标 */
+    double_yaw.world_pose.platform_yaw = 0.35f;
+    double_yaw.feedback.relative_angle = 0.55f;
     right_switch = RC_SW_UP;
     double_yaw.feedback.chassis_rate = 1.2f;
     GimbalReference();
     assert(double_yaw.navigation.mode == BOARD_MODE_SPIN);
     assert(double_yaw.search_latched);
+    assert(fabsf(remainderf(double_yaw.search_world_goal - latched_world_goal,
+                            2.0f * DOUBLE_YAW_PI)) < 0.0001f);
+    {
+        const float rel_err = remainderf(latched_world_goal - 0.35f,
+                                         2.0f * DOUBLE_YAW_PI);
+        assert(fabsf(remainderf(double_yaw.big_target - (0.55f + rel_err),
+                                2.0f * DOUBLE_YAW_PI)) < 0.0001f);
+    }
+    /* 无世界姿态时仍可相对角锁存，小陀螺下冻住目标并按底盘角速度补偿。 */
+    PrimeUpperReady();
+    double_yaw.search_latched = false;
+    double_yaw.search_world_goal_valid = false;
+    double_yaw.last_visual_mode = SP_VISION_IDLE;
+    mock_pc.online = true;
+    mock_pc.command_valid = true;
+    mock_pc.command.mode = SP_VISION_SEARCH;
+    mock_pc.command.big_yaw_yaw = 0.5f;
+    double_yaw.pc = mock_pc;
+    double_yaw.world_pose_valid = false;
+    GimbalReference();
+    assert(double_yaw.search_latched && !double_yaw.search_world_goal_valid);
+    const float search_big_target = double_yaw.big_target;
+    right_switch = RC_SW_UP;
+    double_yaw.feedback.chassis_rate = 1.2f;
+    GimbalReference();
+    assert(double_yaw.navigation.mode == BOARD_MODE_SPIN);
     assert(double_yaw.big_target < search_big_target);
     assert(fabsf((double_yaw.big_target - search_big_target) +
                  1.2f * double_yaw.dt) < 0.0001f);

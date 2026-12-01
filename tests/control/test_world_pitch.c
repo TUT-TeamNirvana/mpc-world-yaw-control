@@ -78,11 +78,35 @@ static void test_rate_limit(void)
     assert(fabsf(out.rate_cmd) <= cfg.world_rate_max + 1e-4f);
 }
 
+/* 低头硬限：出界 +rate/+acc 须清零，torque_ff 不得继续外推。 */
+static void test_limit_clears_outbound_ff(void)
+{
+    WorldPitchConfig cfg = config();
+    cfg.j_pitch = 0.25f;
+    WorldPitchState state = {0};
+    WorldPitchOutput out;
+    WorldPitchInput in = input(100);
+    in.angle = cfg.joint_limit;
+    in.rate = 1.0f;
+    in.accel = 4.0f;
+    in.imu_pitch = cfg.joint_limit;
+    for (unsigned i = 0; i < 3; i++) {
+        in.now_ms = in.received_ms = in.frame = 100 + 10 * i;
+        WorldPitchStep(&state, &cfg, &in, &out);
+    }
+    assert(out.limited && out.valid);
+    assert(out.rate_reference <= 1e-6f);
+    assert(out.accel_reference <= 1e-6f);
+    assert(out.rate_cmd <= 1e-6f);
+    assert(out.torque_ff <= 1e-6f);
+}
+
 int main(void)
 {
     assert(WorldPitchConfigValid(&(WorldPitchConfig){0}) == false);
     test_mpc_extrapolation_and_kp();
     test_rate_limit();
-    puts("PASS world pitch: MPC extrapolate, IMU error cascade, rate limit");
+    test_limit_clears_outbound_ff();
+    puts("PASS world pitch: MPC extrapolate, IMU error cascade, rate/limit FF");
     return 0;
 }

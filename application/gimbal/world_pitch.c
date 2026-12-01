@@ -76,35 +76,85 @@ void WorldPitchStep(WorldPitchState *s, const WorldPitchConfig *c,
 
     if (o->tracking) {
         const float t = age * 0.001f;
-        o->angle_reference = in->angle + in->rate * t + 0.5f * in->accel * t * t;
-        o->rate_reference = in->rate + in->accel * t;
-        o->accel_reference = in->accel;
+        const float rate =
+            clamp(in->rate, -c->world_rate_max, c->world_rate_max);
+        const float accel =
+            clamp(in->accel, -c->world_accel_max, c->world_accel_max);
+        const float angle = clamp(in->angle, -c->joint_limit, c->joint_limit);
+        if (fabsf(in->rate - rate) > 1e-5f || fabsf(in->accel - accel) > 1e-5f ||
+            fabsf(in->angle - angle) > 1e-5f)
+            o->limited = true;
+        /* 日志见视觉 pitch=-945 mrad（远超 ±joint_limit）→ 必须先夹角再外推。 */
+        o->angle_reference =
+            clamp(angle + rate * t + 0.5f * accel * t * t,
+                  -c->joint_limit, c->joint_limit);
+        o->rate_reference = rate + accel * t;
+        o->accel_reference = accel;
         s->had_tracking = true;
         s->holding = false;
     } else {
         o->status = WORLD_PITCH_ACQUIRING;
-        if (!s->had_tracking) return;
-        if (!s->holding) {
-            s->hold_angle = in->imu_pitch;
-            s->hold_rate = in->imu_pitch_rate;
-            s->holding = true;
+        /* 未锁定前保持当前 IMU 姿态闭环，避免 valid=0 → 关节/IMU 模式硬切咔哒。 */
+        if (!s->had_tracking) {
+            o->angle_reference = in->imu_pitch;
+            o->rate_reference = in->imu_pitch_rate;
+            o->accel_reference = 0.0f;
+            o->holding = true;
+        } else {
+            if (!s->holding) {
+                s->hold_angle = in->imu_pitch;
+                s->hold_rate = in->imu_pitch_rate;
+                s->holding = true;
+            }
+            const float previous = s->hold_rate;
+            s->hold_rate += clamp(-s->hold_rate, -c->world_accel_max * in->dt,
+                                  c->world_accel_max * in->dt);
+            s->hold_angle += 0.5f * (previous + s->hold_rate) * in->dt;
+            o->angle_reference = s->hold_angle;
+            o->rate_reference = s->hold_rate;
+            o->accel_reference = (s->hold_rate - previous) / in->dt;
+            o->holding = true;
         }
-        const float previous = s->hold_rate;
-        s->hold_rate += clamp(-s->hold_rate, -c->world_accel_max * in->dt,
-                              c->world_accel_max * in->dt);
-        s->hold_angle += 0.5f * (previous + s->hold_rate) * in->dt;
-        o->angle_reference = s->hold_angle;
-        o->rate_reference = s->hold_rate;
-        o->accel_reference = (s->hold_rate - previous) / in->dt;
-        o->holding = true;
+    }
+
+    /* hold 路径也夹角；vel/acc 再夹一次进级联。 */
+    o->angle_reference =
+        clamp(o->angle_reference, -c->joint_limit, c->joint_limit);
+    o->rate_reference =
+        clamp(o->rate_reference, -c->world_rate_max, c->world_rate_max);
+    if (fabsf(o->accel_reference) > c->world_accel_max) {
+        o->accel_reference =
+            clamp(o->accel_reference, -c->world_accel_max, c->world_accel_max);
+        o->limited = true;
+    }
+
+    /* 限位出界方向：清零 vel_ff/acc_ff（进而清 torque_ff），避免与限位打架。 */
+    if (in->imu_pitch >= c->joint_limit - 1e-5f) {
+        if (o->rate_reference > 0.0f) o->rate_reference = 0.0f;
+        if (o->accel_reference > 0.0f) o->accel_reference = 0.0f;
+        o->limited = true;
+    } else if (in->imu_pitch <= -c->joint_limit + 1e-5f) {
+        if (o->rate_reference < 0.0f) o->rate_reference = 0.0f;
+        if (o->accel_reference < 0.0f) o->accel_reference = 0.0f;
+        o->limited = true;
     }
 
     o->imu_error = o->angle_reference - in->imu_pitch;
+    /* 死区只用于松杆/准静止 hold，避免 AIM 小误差被吃掉（日志 err~9~15 却 rcmd≈0）。 */
+    float err_cmd = o->imu_error;
+    const bool quiet = fabsf(o->rate_reference) < 0.05f &&
+                       fabsf(o->accel_reference) < 0.5f;
+    if (quiet) {
+        if (fabsf(err_cmd) <= WORLD_PITCH_ERROR_DEADBAND_RAD)
+            err_cmd = 0.0f;
+        else
+            err_cmd -= (err_cmd > 0.0f ? WORLD_PITCH_ERROR_DEADBAND_RAD
+                                       : -WORLD_PITCH_ERROR_DEADBAND_RAD);
+    }
     const float requested =
-        o->rate_reference + c->angle_kp * o->imu_error;
+        o->rate_reference + c->angle_kp * err_cmd;
     float target = clamp(requested, -c->world_rate_max, c->world_rate_max);
-    o->limited = fabsf(target - requested) > 1e-5f ||
-                 fabsf(o->accel_reference) > c->world_accel_max;
+    if (fabsf(target - requested) > 1e-5f) o->limited = true;
 
     float ramped = s->last_rate_target +
                    clamp(target - s->last_rate_target, -c->world_accel_max * in->dt,
@@ -134,7 +184,8 @@ void WorldPitchStep(WorldPitchState *s, const WorldPitchConfig *c,
     }
 
     o->rate_cmd = target;
-    o->torque_ff = c->j_pitch * o->accel_reference;
+    o->torque_ff = clamp(c->j_pitch * o->accel_reference,
+                          -WORLD_PITCH_TORQUE_FF_MAX_NM, WORLD_PITCH_TORQUE_FF_MAX_NM);
     if (!isfinite(o->rate_cmd) || !isfinite(o->torque_ff) || !isfinite(o->imu_error)) {
         memset(o, 0, sizeof(*o));
         o->status = WORLD_PITCH_BAD_FEEDBACK;

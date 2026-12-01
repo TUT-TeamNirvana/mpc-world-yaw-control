@@ -239,6 +239,10 @@ add_executable(StandardRobotpp_master
         application/app_test/shoot_test.h
         application/app_test/pitch_test.c
         application/app_test/pitch_test.h
+        application/app_test/ff_acc_sign_test.c
+        application/app_test/ff_acc_sign_test.h
+        application/app_test/ff_vel_sign_test.c
+        application/app_test/ff_vel_sign_test.h
         application/typedef/attribute_typedef.h
         application/typedef/can_typedef.h
         application/typedef/custom_typedef.h

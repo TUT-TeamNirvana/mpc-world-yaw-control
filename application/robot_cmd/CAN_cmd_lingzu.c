@@ -379,8 +379,8 @@ void LingzuPitchSetImuTrack(float imu_pitch_err_rad, float rate_cmd_rad_s,
     pitch_imu_track = true;
     pitch_imu_err = isfinite(imu_pitch_err_rad) ? imu_pitch_err_rad : 0.0f;
     pitch_rate_cmd = isfinite(rate_cmd_rad_s) ?
-        fmaxf(-DOUBLE_YAW_PITCH_RC_MAX_RATE * 1.5f,
-              fminf(DOUBLE_YAW_PITCH_RC_MAX_RATE * 1.5f, rate_cmd_rad_s)) : 0.0f;
+        fmaxf(-DOUBLE_YAW_PITCH_JOINT_VEL_MAX,
+              fminf(DOUBLE_YAW_PITCH_JOINT_VEL_MAX, rate_cmd_rad_s)) : 0.0f;
     pitch_torque_ff = isfinite(torque_ff_nm) ? torque_ff_nm : 0.0f;
 }
 void LingzuPitchClearImuTrack(void)
@@ -508,14 +508,17 @@ static void RunMotor(const PitchReply *reply, uint32_t now)
         (float)motor.direction * PitchGravityTorqueNm(joint_position) +
         GIMBAL_PITCH_MOTION_TORQUE_FF;
     if (pitch_imu_track) {
-        /* IMU rate_cmd → joint：关节正方向抬头，FLU pitch 低头为正，IMU_TO_JOINT=-1。 */
+        /* IMU → joint：角速度与惯性力矩前馈共用 IMU_TO_JOINT（抬头=+joint，低头=+IMU）。
+         * 实车 ff-acc/ff-vel：vel 符号正确；acc 未乘此符号时 +tff 变成抬头，已修正。 */
         (void)pitch_imu_err;
         const float joint_rate_cmd =
             DOUBLE_YAW_PITCH_IMU_TO_JOINT_SIGN * pitch_rate_cmd;
+        const float joint_torque_ff =
+            DOUBLE_YAW_PITCH_IMU_TO_JOINT_SIGN * pitch_torque_ff;
         const float scale = PitchLimitOutboundScale(joint_position, joint_rate_cmd);
         next = pitch_position;
         target_velocity = motor.direction * joint_rate_cmd * scale;
-        torque = pitch_torque_ff + gravity_tor;
+        torque = (float)motor.direction * joint_torque_ff + gravity_tor;
         if ((at_upper && joint_rate_cmd > 0.0f) ||
             (at_lower && joint_rate_cmd < 0.0f) || scale <= 0.0f) {
             target_velocity = 0.0f;

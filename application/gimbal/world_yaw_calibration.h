@@ -5,24 +5,30 @@
 #include "robot_param.h"
 
 /*
- * 世界系前馈增益直接吃 robot_param 里的视觉 MPC 宏：
- *   j_yaw   = DOUBLE_YAW_VISION_YAW_ACC_FF_KA   （电压单位 / (rad/s^2)）
- *   j_pitch = DOUBLE_YAW_VISION_PITCH_ACC_FF_KA （N·m / (rad/s^2)）
- * 角速度前馈在 ApplyVisionCommand 里用 DOUBLE_YAW_VISION_VEL_FF_KV 缩放后传入。
- * ka 默认 0 只接线；实车从小往大调。yaw_k 阻尼仍单独标定。
+ * 视觉 MPC 前馈契约（VisionToGimbal mode 1/2）：
+ *   单位 SI：angle rad / vel rad/s / acc rad/s²；pitch τ_ff = j_pitch * a_ff (N·m)
+ *   符号同号：yaw 左+；pitch 下+上-；pitch vel/acc 与位置同走 SIGN，
+ *            Lingzu 再统一 * IMU_TO_JOINT（电机抬头=+）
+ *   世界系：小 Yaw IMU；断流 200 ms / mode0·3 清 vel·acc FF
+ *   视觉 ADMM 标称 max_yaw_acc=8、max_pitch_acc=6；此处 world_accel_max 略留裕度兜底
+ *
+ * j_yaw / j_pitch 直接吃 robot_param 的 YAW/PITCH_ACC_FF_KA：
+ *   j_yaw   — GM6020 电压单位/(rad/s²)（非 CAD kg·m²；CAD J_yaw≈0.041）
+ *   j_pitch — N·m/(rad/s²)；CAD J_pitch≈0.022，实车 ka 可按 0.5·J 起调
+ * yaw/pitch kv 在 ApplyVisionCommand 用 YAW/PITCH_VEL_FF_KV 分别缩放。
  */
 #ifndef DOUBLE_YAW_WORLD_CONFIG
 #define DOUBLE_YAW_WORLD_CONFIG                         \
     {                                                   \
         .calibrated = true,                             \
-        .angle_kp = 10.0f,                              \
-        .speed_kp = 3000.0f,                            \
-        .speed_ki = 250.0f,                             \
+        .angle_kp = 14.0f,                              \
+        .speed_kp = 3200.0f,                            \
+        .speed_ki = 180.0f,                             \
         .integral_max = 2200.0f,                        \
         .voltage_max = 20000.0f,                        \
-        .world_rate_max = 6.0f,                         \
-        .world_accel_max = 20.0f,                       \
-        .brake_accel = 20.0f,                           \
+        .world_rate_max = 7.0f,                         \
+        .world_accel_max = 12.0f,                       \
+        .brake_accel = 22.0f,                           \
         .joint_limit = 1.22173048f,                     \
         .joint_margin = 0.10f,                          \
         .j_yaw = DOUBLE_YAW_VISION_YAW_ACC_FF_KA,       \
@@ -31,14 +37,15 @@
 #endif
 static const WorldYawConfig double_yaw_world_config = DOUBLE_YAW_WORLD_CONFIG;
 
-/* Pitch：MPC 角/速/加速 → rate_cmd + j_pitch*accel 力矩前馈；重力在灵足 MIT 里另加。 */
+/* Pitch：MPC 角/速/加速 → rate_cmd + j_pitch*accel 力矩前馈；重力在灵足 MIT 里另加。
+ * 限位 ±0.492；到硬限清出界 rate/acc FF。死区仅 quiet hold（world_pitch.c）。 */
 #ifndef DOUBLE_YAW_WORLD_PITCH_CONFIG
 #define DOUBLE_YAW_WORLD_PITCH_CONFIG                   \
     {                                                   \
         .calibrated = true,                             \
-        .angle_kp = 3.0f,                               \
-        .world_rate_max = 4.0f,                         \
-        .world_accel_max = 12.0f,                       \
+        .angle_kp = 10.0f,                              \
+        .world_rate_max = 6.5f,                         \
+        .world_accel_max = 9.0f,                        \
         .joint_limit = 0.492f,                          \
         .joint_margin = 0.080f,                         \
         .j_pitch = DOUBLE_YAW_VISION_PITCH_ACC_FF_KA,   \

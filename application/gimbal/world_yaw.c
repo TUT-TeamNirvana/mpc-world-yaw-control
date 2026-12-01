@@ -163,27 +163,41 @@ void WorldYawStep(WorldYawState *s, const WorldYawConfig *c, const WorldYawInput
         s->holding = false;
     } else {
         o->status = WORLD_YAW_ACQUIRING;
-        if (!s->had_tracking) return;
-        if (!s->holding) {
-            s->hold_angle = in->pose.yaw;
-            s->hold_rate = in->pose.yaw_rate;
-            s->holding = true;
+        /* 未锁定前不要输出 0 电压：按当前姿态闭环，避免进自瞄时 0→满幅咔哒。 */
+        if (!s->had_tracking) {
+            o->angle_reference = in->pose.yaw;
+            o->rate_reference = in->pose.yaw_rate;
+            o->accel_reference = 0.0f;
+            o->holding = true;
+        } else {
+            if (!s->holding) {
+                s->hold_angle = in->pose.yaw;
+                s->hold_rate = in->pose.yaw_rate;
+                s->holding = true;
+            }
+            const float previous = s->hold_rate;
+            s->hold_rate +=
+                clamp(-s->hold_rate, -c->world_accel_max * in->dt, c->world_accel_max * in->dt);
+            s->hold_angle = wrap(s->hold_angle + 0.5f * (previous + s->hold_rate) * in->dt);
+            o->angle_reference = s->hold_angle;
+            o->rate_reference = s->hold_rate;
+            o->accel_reference = (s->hold_rate - previous) / in->dt;
+            o->holding = true;
         }
-        const float previous = s->hold_rate;
-        s->hold_rate +=
-            clamp(-s->hold_rate, -c->world_accel_max * in->dt, c->world_accel_max * in->dt);
-        s->hold_angle = wrap(s->hold_angle + 0.5f * (previous + s->hold_rate) * in->dt);
-        o->angle_reference = s->hold_angle;
-        o->rate_reference = s->hold_rate;
-        o->accel_reference = (s->hold_rate - previous) / in->dt;
-        o->holding = true;
     }
+
+    o->rate_reference =
+        clamp(o->rate_reference, -c->world_rate_max, c->world_rate_max);
+    const bool accel_clipped =
+        fabsf(o->accel_reference) > c->world_accel_max + 1e-5f;
+    o->accel_reference =
+        clamp(o->accel_reference, -c->world_accel_max, c->world_accel_max);
 
     /* QDU: target_omega = angle_loop + first_derivative */
     const float requested =
         o->rate_reference + c->angle_kp * wrap(o->angle_reference - in->pose.yaw);
     float target = clamp(requested, -c->world_rate_max, c->world_rate_max);
-    o->limited = fabsf(target - requested) > 1e-5f || fabsf(o->accel_reference) > c->world_accel_max;
+    o->limited = accel_clipped || fabsf(target - requested) > 1e-5f;
     float ramped = s->last_rate_target +
                    clamp(target - s->last_rate_target, -c->world_accel_max * in->dt,
                          c->world_accel_max * in->dt);
@@ -211,8 +225,10 @@ void WorldYawStep(WorldYawState *s, const WorldYawConfig *c, const WorldYawInput
     o->world_rate_target = target;
     o->relative_rate_reference = relative;
     /* QDU: ff = J*d(omega)/dt + J*target_ddot ; damping = yaw_k * motor_omega */
-    o->inertia_ff = c->j_yaw * o->accel_reference +
-                    j_feedforward(target, s->last_rate_target, in->dt, c->j_yaw);
+    o->inertia_ff = clamp(
+        c->j_yaw * o->accel_reference +
+            j_feedforward(target, s->last_rate_target, in->dt, c->j_yaw),
+        -WORLD_YAW_INERTIA_FF_MAX, WORLD_YAW_INERTIA_FF_MAX);
     o->damping_ff = c->yaw_k * in->joint_rate;
     const float ff = o->inertia_ff + o->damping_ff;
     if (!isfinite(ff) || !isfinite(target) || !isfinite(o->angle_reference)) {
