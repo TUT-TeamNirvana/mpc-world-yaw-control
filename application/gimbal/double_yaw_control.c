@@ -678,7 +678,7 @@ static void PublishPcPose(void)
          * here — that sign only remaps MiniPC downlink commands into IMU frame. */
         .pitch = vision_pitch,
         .pitch_vel = double_yaw.world_pose.pitch_rate,
-        .bullet_speed = 24.0f,
+        .bullet_speed = 20.0f,
     };
     memcpy(state.q, quaternion, sizeof(state.q));
     BoardRefereeState_t referee;

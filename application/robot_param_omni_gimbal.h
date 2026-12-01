@@ -341,9 +341,9 @@
  *              |tff|≤1.5 N·m；限位出界方向清零 vel/acc FF
  * 符号：yaw 左+；pitch 下+上-；pitch 角/速/加同号映射，禁止只反位置环。
  * 咔哒/冲击：ka/kv 全 0 作基线；无咔哒再开小 kv，最后才开 ka。
- * 2026-12-01：kv 二轮上调（日志仍常 st=5 / 大误差后掉 mode0）；ka 仍 0。 */
-#define DOUBLE_YAW_VISION_YAW_VEL_FF_KV (0.70f)
-#define DOUBLE_YAW_VISION_PITCH_VEL_FF_KV (0.55f)
+ * 2026-12-01：对比跟随，前馈暂回 0。 */
+#define DOUBLE_YAW_VISION_YAW_VEL_FF_KV (0.0f)
+#define DOUBLE_YAW_VISION_PITCH_VEL_FF_KV (0.0f)
 #define DOUBLE_YAW_VISION_YAW_ACC_FF_KA (0.0f)
 #define DOUBLE_YAW_VISION_PITCH_ACC_FF_KA (0.0f)
 #define DOUBLE_YAW_GYRO_VARIANCE 0.00001f
@@ -409,8 +409,8 @@
 
 //电机std_id
 #define STD_ID 0x200
-// 默认弹频（Hz）；TRIGGER_SPEED 为对应拨弹电机轴角速度 (rad/s)
-#define SHOOT_DEFAULT_FREQUENCY (25.0f)
+// 左中武装默认弹频（Hz）；TRIGGER_SPEED 为对应拨弹电机轴角速度 (rad/s)
+#define SHOOT_DEFAULT_FREQUENCY (2.0f)
 #define TRIGGER_SPEED                                           \
     (SHOOT_DEFAULT_FREQUENCY * 2.0f * SHOOT_PI                   \
      * TRIGGER_MOTOR_REDUCTION_RATIO                            \
