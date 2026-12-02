@@ -30,7 +30,8 @@ typedef struct {
     float angle_kp;
     float world_rate_max;
     float world_accel_max;
-    float joint_limit;  /* |imu pitch| hard soft-stop */
+    float imu_min;      /* IMU 俯仰硬限下限（负，rad）：关节侧对应一端软限位 */
+    float imu_max;      /* IMU 俯仰硬限上限（正，rad）：关节侧对应另一端软限位 */
     float joint_margin; /* approach band: outbound rate scales to 0 */
     float j_pitch;      /* torque units per rad/s^2; bring-up starts at 0 */
 } WorldPitchConfig;

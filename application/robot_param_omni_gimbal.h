@@ -24,7 +24,7 @@
 #ifndef PC_LINK_ENABLE
 #define PC_LINK_ENABLE 0  // 暂停RK3588 MiniPC视觉链路，云台使用遥控器控制
 #endif
-#define VISION_REMOTE_INTERLOCK_ENABLE 1   // 遥控在线：左中自瞄+可发弹；左下只跟瞄不发弹；左上不授权
+#define VISION_REMOTE_INTERLOCK_ENABLE 1   // 遥控在线：左中视觉跟随不发弹；左上视觉跟随并发弹；左下纯遥控不授权视觉
 #define PITCH_OFFLINE_PROTECTION_ENABLE 1  // Pitch运行后反馈超时触发停机并自动重新使能
 #ifndef PC_AIM_ENABLE
 #define PC_AIM_ENABLE 0  // 双Yaw直接使用目标XYZ平面解算
@@ -148,12 +148,13 @@
 #define MAX_IOUT_CHASSIS_YAW_RATE (0.25f)  // rad/s
 #define MAX_OUT_CHASSIS_YAW_RATE (0.60f)   // rad/s，纠偏量
 #define CHASSIS_YAW_COMMAND_MAX (5.0f)     // rad/s，追加纠偏后的硬上限，不改变遥控±4
-/* 双Yaw小陀螺同向正弦变速：0.5~1.8 rad/s，3 s一周期。
- * 峰值仍低于大Yaw持续反转能力；3.6 rad/s^2保证最坏0.5 s内完成启停。 */
-#define CHASSIS_SPIN_WZ_MIN (0.5f)
-#define CHASSIS_SPIN_WZ_CENTER (1.15f)
-#define CHASSIS_SPIN_WZ_MAX (1.8f)
-#define CHASSIS_SPIN_WZ_AMPLITUDE (0.65f)
+/* 双Yaw小陀螺同向正弦变速：0.4~1.2 转/秒（1转=2π rad），3 s一周期。
+ * 注意：大Yaw需持续反转跟随该角速度，最大 1.2 转/秒≈7.54 rad/s，BIG_YAW_SPEED_MAX_RAD_S(15) 余量充足；
+ * 3.6 rad/s^2 为转速斜坡上限（正弦峰值加速度约 3.1 rad/s^2）。 */
+#define CHASSIS_SPIN_WZ_MIN (2.5132741f)      /* 0.4 转/秒 */
+#define CHASSIS_SPIN_WZ_CENTER (5.0265482f)   /* 0.8 转/秒 */
+#define CHASSIS_SPIN_WZ_MAX (7.5398224f)      /* 1.2 转/秒 */
+#define CHASSIS_SPIN_WZ_AMPLITUDE (2.5132741f)
 #define CHASSIS_SPIN_PERIOD_S (3.0f)
 #define CHASSIS_SPIN_SLEW_RATE (3.6f)
 #define CHASSIS_SPIN_WZ CHASSIS_SPIN_WZ_CENTER
@@ -174,14 +175,7 @@
 #define CHASSIS_HEADING_PERIOD_MS 20U
 #define CHASSIS_TELEMETRY_PERIOD_MS 20U  // 50Hz，控制周期2ms
 
-//云台跟随角度环PID参数
-#define KP_CHASSIS_FOLLOW_GIMBAL (9.0f)
-#define KI_CHASSIS_FOLLOW_GIMBAL (0.0f)
-#define KD_CHASSIS_FOLLOW_GIMBAL (0.3f)
-#define MAX_IOUT_CHASSIS_FOLLOW_GIMBAL (0.0f)
-#define MAX_OUT_CHASSIS_FOLLOW_GIMBAL (9.0f)
-
-/* 遥控映射：右拨杆下=底盘不跟随、中=底盘跟随、上=小陀螺；
+/* 遥控映射：右拨杆下/中=底盘不跟随（底盘跟随已删除）、上=小陀螺；
  * 左拨杆上=键鼠（不授权自瞄）、中=自瞄+发射使能、下=只跟随视觉不发弹。
  * 左摇杆平移量由上板按小Yaw坐标系旋转到底盘坐标系后，通过CAN2下发。 */
 #define CHASSIS_RC_DEADLINE (30.0f)
@@ -351,11 +345,8 @@
 #define DOUBLE_YAW_ENCODER_VARIANCE 0.000004f
 /* 左摇杆速度在小Yaw坐标系表达：前为+X、左为+Y。 */
 #define DOUBLE_YAW_CHASSIS_RC_MAX_SPEED CHASSIS_RC_MAX_SPEED
-#define DOUBLE_YAW_CHASSIS_FOLLOW_KP KP_CHASSIS_FOLLOW_GIMBAL
-#define DOUBLE_YAW_CHASSIS_FOLLOW_MAX_RATE CHASSIS_RC_MAX_VELOCITY
 #define DOUBLE_YAW_BIG_RECENTER_KP (2.0f)
 #define DOUBLE_YAW_BIG_RECENTER_MAX_RATE (1.0f)
-#define DOUBLE_YAW_BIG_TARGET_MAX_RATE (3.0f)
 /* 小Yaw轴到MiniPC目标坐标原点的平面偏移，表达在MiniPC目标坐标系。
  * 正X向前、正Y向左；实车测量后替换，0表示两原点重合。 */
 #define DOUBLE_YAW_PC_OFFSET_X_M 0.0f
@@ -409,8 +400,9 @@
 
 //电机std_id
 #define STD_ID 0x200
-// 左中武装默认弹频（Hz）；TRIGGER_SPEED 为对应拨弹电机轴角速度 (rad/s)
-#define SHOOT_DEFAULT_FREQUENCY (2.0f)
+  // 默认弹频（Hz）；TRIGGER_SPEED 为对应拨弹电机轴角速度 (rad/s)
+  // 需 ≥ 卡弹判定最低转速（500 rpm），否则 C610 堵转保护不生效。
+  #define SHOOT_DEFAULT_FREQUENCY (25.0f)
 #define TRIGGER_SPEED                                           \
     (SHOOT_DEFAULT_FREQUENCY * 2.0f * SHOOT_PI                   \
      * TRIGGER_MOTOR_REDUCTION_RATIO                            \

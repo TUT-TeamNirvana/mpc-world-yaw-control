@@ -23,6 +23,7 @@
 #define DUAL_YAW_STATE_IDX_STATUS       0U  /* 下板控制状态与标志位 (10 ms) */
 #define DUAL_YAW_STATE_IDX_BIG_YAW_FDB  1U  /* 下板大 Yaw 姿态反馈 (10 ms) */
 #define DUAL_YAW_STATE_IDX_REFEREE      2U  /* 裁判系统枪口热量与弹速反馈 (20 ms，错峰发送) */
+#define DUAL_YAW_STATE_IDX_READINESS    3U  /* 底盘初始化与传感器就绪标志 (20 ms，错峰发送) */
 
 /* 上板 -> 下板 (DUAL_YAW_COMMAND_TYPE = 5) 帧索引定义 (0..7) */
 #define DUAL_YAW_CMD_IDX_NAVIGATION     0U  /* 底盘系平移/旋转速度目标 (10 ms) */
@@ -38,6 +39,7 @@
 #define DUAL_YAW_SLOW_PERIOD_MS         20U
 #define DUAL_YAW_FAST_PHASE_MS          0U
 #define DUAL_YAW_SLOW_PHASE_MS          4U
+#define DUAL_YAW_READINESS_PHASE_MS     6U
 #define DUAL_YAW_RC_PHASE_MS            2U
 
 /* 单次 2ms 调度周期内允许塞入 CAN2 发送邮箱的最大帧数（STM32 CAN 仅 3 个发送邮箱） */
@@ -61,7 +63,8 @@ enum {
     BOARD_GIMBAL_POWER_ALLOWED = 1U << 3,
     BOARD_CHASSIS_INITIALIZED = 1U << 4
 };
-enum { BOARD_MODE_DISABLED, BOARD_MODE_NORMAL, BOARD_MODE_FOLLOW, BOARD_MODE_SPIN };
+/* BOARD_MODE_RESERVED 为已删除的底盘跟随模式占位，保留线上取值以免改动协议编号。 */
+enum { BOARD_MODE_DISABLED, BOARD_MODE_NORMAL, BOARD_MODE_RESERVED, BOARD_MODE_SPIN };
 enum {
     BIG_YAW_FEEDBACK_VALID = 1U << 0,
     BIG_YAW_MOTOR_ONLINE = 1U << 1,
@@ -113,6 +116,19 @@ typedef struct {
     uint32_t received_ms;
 } BoardRefereeState_t;
 
+/* index = 3: 底盘就绪标志（下板 -> 上板，20 ms 错峰帧）。
+ * 底盘 initialized 在首条指令后即置位，不代表传感器就绪，故单独携带电机与 IMU 状态。 */
+enum {
+    CHASSIS_READY_INITIALIZED = 1U << 0,
+    CHASSIS_READY_MOTORS_ONLINE = 1U << 1,
+    CHASSIS_READY_IMU = 1U << 2
+};
+typedef struct {
+    uint8_t flags;
+    uint8_t seq;
+    uint32_t received_ms;
+} BoardChassisReadiness_t;
+
 /*-------------------- 上板 -> 下板 (type = 5) 快照结构体 --------------------*/
 
 /* index = 0: 底盘导航速度指令 */
@@ -126,9 +142,10 @@ typedef struct {
     uint32_t received_ms;
 } BoardNavigation_t;
 
-/* index = 1: 大 Yaw 相对编码器角目标指令 */
+/* index = 1: 大 Yaw 相对编码器角目标与速度前馈指令 */
 typedef struct {
     float relative_target_rad;
+    float rate_ff_rad_s;
     uint8_t request;
     bool valid;
     uint8_t seq;
@@ -157,6 +174,8 @@ void BoardLinkReadTxDiagnostics(BoardLinkTxDiagnostics_t *out);
 bool BoardLinkPackStatus(const BoardControlStatus_t *value, uint8_t data[8]);
 bool BoardLinkPackFeedback(const BigYawFeedback_t *value, uint8_t data[8]);
 bool BoardLinkPackRefereeState(const BoardRefereeState_t *value, uint8_t data[8]);
+bool BoardLinkPackChassisReadiness(const BoardChassisReadiness_t *value, uint8_t data[8]);
+bool BoardLinkUnpackChassisReadiness(const uint8_t data[8], BoardChassisReadiness_t *value);
 bool BoardLinkPackNavigation(const BoardNavigation_t *value, uint8_t data[8]);
 bool BoardLinkPackYawCommand(const BigYawCommand_t *value, uint8_t data[8]);
 bool BoardLinkPackUpperState(const BoardUpperState_t *value, uint8_t data[8]);
@@ -172,6 +191,7 @@ bool BoardLinkUnpackUpperState(const uint8_t data[8], BoardUpperState_t *value);
 void BoardLinkPublishStatus(const BoardControlStatus_t *value);
 void BoardLinkPublishBigYawFeedback(const BigYawFeedback_t *value);
 void BoardLinkPublishRefereeState(const BoardRefereeState_t *value);
+void BoardLinkPublishChassisReadiness(const BoardChassisReadiness_t *value);
 void BoardLinkPublishNavigation(const BoardNavigation_t *value);
 void BoardLinkPublishBigYawCommand(const BigYawCommand_t *value);
 void BoardLinkPublishUpperState(const BoardUpperState_t *value);
@@ -185,6 +205,7 @@ bool BoardLinkHandleRx(uint16_t std_id, const uint8_t data[8]);
 bool BoardLinkGetStatus(BoardControlStatus_t *out);
 bool BoardLinkGetBigYawFeedback(BigYawFeedback_t *out);
 bool BoardLinkGetRefereeState(BoardRefereeState_t *out);
+bool BoardLinkGetChassisReadiness(BoardChassisReadiness_t *out);
 bool BoardLinkGetNavigation(BoardNavigation_t *out);
 bool BoardLinkGetBigYawCommand(BigYawCommand_t *out);
 bool BoardLinkGetUpperState(BoardUpperState_t *out);

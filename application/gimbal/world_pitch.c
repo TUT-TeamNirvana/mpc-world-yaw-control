@@ -11,9 +11,11 @@ bool WorldPitchConfigValid(const WorldPitchConfig *c)
     if (!isfinite(c->angle_kp) || c->angle_kp <= 0) return false;
     if (!isfinite(c->world_rate_max) || c->world_rate_max <= 0) return false;
     if (!isfinite(c->world_accel_max) || c->world_accel_max <= 0) return false;
-    if (!isfinite(c->joint_limit) || c->joint_limit <= 0) return false;
+    if (!isfinite(c->imu_min) || !isfinite(c->imu_max) ||
+        c->imu_min >= 0.0f || c->imu_max <= 0.0f)
+        return false;
     if (!isfinite(c->joint_margin) || c->joint_margin <= 0 ||
-        c->joint_margin >= c->joint_limit)
+        c->joint_margin >= fminf(-c->imu_min, c->imu_max))
         return false;
     return isfinite(c->j_pitch) && c->j_pitch >= 0;
 }
@@ -80,14 +82,14 @@ void WorldPitchStep(WorldPitchState *s, const WorldPitchConfig *c,
             clamp(in->rate, -c->world_rate_max, c->world_rate_max);
         const float accel =
             clamp(in->accel, -c->world_accel_max, c->world_accel_max);
-        const float angle = clamp(in->angle, -c->joint_limit, c->joint_limit);
+        const float angle = clamp(in->angle, c->imu_min, c->imu_max);
         if (fabsf(in->rate - rate) > 1e-5f || fabsf(in->accel - accel) > 1e-5f ||
             fabsf(in->angle - angle) > 1e-5f)
             o->limited = true;
-        /* 日志见视觉 pitch=-945 mrad（远超 ±joint_limit）→ 必须先夹角再外推。 */
+        /* 日志见视觉 pitch=-945 mrad（远超硬限）→ 必须先夹角再外推。 */
         o->angle_reference =
             clamp(angle + rate * t + 0.5f * accel * t * t,
-                  -c->joint_limit, c->joint_limit);
+                  c->imu_min, c->imu_max);
         o->rate_reference = rate + accel * t;
         o->accel_reference = accel;
         s->had_tracking = true;
@@ -119,7 +121,7 @@ void WorldPitchStep(WorldPitchState *s, const WorldPitchConfig *c,
 
     /* hold 路径也夹角；vel/acc 再夹一次进级联。 */
     o->angle_reference =
-        clamp(o->angle_reference, -c->joint_limit, c->joint_limit);
+        clamp(o->angle_reference, c->imu_min, c->imu_max);
     o->rate_reference =
         clamp(o->rate_reference, -c->world_rate_max, c->world_rate_max);
     if (fabsf(o->accel_reference) > c->world_accel_max) {
@@ -129,11 +131,11 @@ void WorldPitchStep(WorldPitchState *s, const WorldPitchConfig *c,
     }
 
     /* 限位出界方向：清零 vel_ff/acc_ff（进而清 torque_ff），避免与限位打架。 */
-    if (in->imu_pitch >= c->joint_limit - 1e-5f) {
+    if (in->imu_pitch >= c->imu_max - 1e-5f) {
         if (o->rate_reference > 0.0f) o->rate_reference = 0.0f;
         if (o->accel_reference > 0.0f) o->accel_reference = 0.0f;
         o->limited = true;
-    } else if (in->imu_pitch <= -c->joint_limit + 1e-5f) {
+    } else if (in->imu_pitch <= c->imu_min + 1e-5f) {
         if (o->rate_reference < 0.0f) o->rate_reference = 0.0f;
         if (o->accel_reference < 0.0f) o->accel_reference = 0.0f;
         o->limited = true;
@@ -164,7 +166,7 @@ void WorldPitchStep(WorldPitchState *s, const WorldPitchConfig *c,
 
     /* Soft approach then hard cut at |imu pitch| limit (high-rate safe). */
     if (target > 0.0f) {
-        const float room = c->joint_limit - in->imu_pitch;
+        const float room = c->imu_max - in->imu_pitch;
         if (room <= 0.0f) {
             target = 0.0f;
             o->limited = true;
@@ -173,7 +175,7 @@ void WorldPitchStep(WorldPitchState *s, const WorldPitchConfig *c,
             o->limited = true;
         }
     } else if (target < 0.0f) {
-        const float room = in->imu_pitch + c->joint_limit;
+        const float room = in->imu_pitch - c->imu_min;
         if (room <= 0.0f) {
             target = 0.0f;
             o->limited = true;

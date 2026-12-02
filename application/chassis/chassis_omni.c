@@ -46,7 +46,6 @@ static const char *ModeName(ChassisMode_e m)
     switch (m) {
     case CHASSIS_LOCK:      return "LOCK";
     case CHASSIS_NO_FOLLOW: return "NO_FOLLOW";
-    case CHASSIS_FOLLOW:    return "FOLLOW";
     case CHASSIS_SPIN:      return "SPIN";
     default:                return "?";
     }
@@ -137,7 +136,6 @@ static void ResetMotion(void)
 {
     spin_exit_pending=0;
     memset(&chassis_control_debug, 0, sizeof(chassis_control_debug));
-    PID_clear(&chassis_pid.follow);
     chassis.yaw_delta=0;
     ResetYaw();
     ResetHeading();
@@ -253,10 +251,6 @@ void ChassisInit(void)
     const float heading_gains[3]={KP_CHASSIS_HEADING,KI_CHASSIS_HEADING,KD_CHASSIS_HEADING};
     ChassisPidInit(&chassis_pid.heading, heading_gains, CHASSIS_HEADING_MAX_RATE,
                    MAX_IOUT_CHASSIS_HEADING, CHASSIS_PID_IMPROVE_BASE, 0.0f);
-    const float follow_gains[3]={KP_CHASSIS_FOLLOW_GIMBAL,
-        KI_CHASSIS_FOLLOW_GIMBAL,KD_CHASSIS_FOLLOW_GIMBAL};
-    PID_init(&chassis_pid.follow,PID_POSITION,follow_gains,
-             MAX_OUT_CHASSIS_FOLLOW_GIMBAL,MAX_IOUT_CHASSIS_FOLLOW_GIMBAL);
     armed_imu_epoch=0;
     const uint8_t ids[4] = {WHEEL_1_ID, WHEEL_2_ID, WHEEL_3_ID, WHEEL_4_ID};
     const int8_t directions[4] = {WHEEL_1_DIRECTION, WHEEL_2_DIRECTION, WHEEL_3_DIRECTION, WHEEL_4_DIRECTION};
@@ -313,12 +307,7 @@ void ChassisInit(void)
         isfinite(CHASSIS_HEADING_DEADBAND_RAD) && CHASSIS_HEADING_DEADBAND_RAD>=0 &&
         CHASSIS_HEADING_DEADBAND_RAD<0.1f &&
         CHASSIS_HEADING_PERIOD_MS>=CHASSIS_YAW_RATE_PERIOD_MS &&
-        CHASSIS_HEADING_PERIOD_MS%CHASSIS_CONTROL_PERIOD_MS==0 &&
-        isfinite(KP_CHASSIS_FOLLOW_GIMBAL) && KP_CHASSIS_FOLLOW_GIMBAL>=0 &&
-        isfinite(KI_CHASSIS_FOLLOW_GIMBAL) && KI_CHASSIS_FOLLOW_GIMBAL>=0 &&
-        isfinite(KD_CHASSIS_FOLLOW_GIMBAL) && KD_CHASSIS_FOLLOW_GIMBAL>=0 &&
-        isfinite(MAX_IOUT_CHASSIS_FOLLOW_GIMBAL) && MAX_IOUT_CHASSIS_FOLLOW_GIMBAL>=0 &&
-        isfinite(MAX_OUT_CHASSIS_FOLLOW_GIMBAL) && MAX_OUT_CHASSIS_FOLLOW_GIMBAL>0;
+        CHASSIS_HEADING_PERIOD_MS%CHASSIS_CONTROL_PERIOD_MS==0;
     for (unsigned i = 0; i < 4; i++)
     {
         for (unsigned j=0;j<3;j++)
@@ -526,13 +515,12 @@ void ChassisSetMode(void)
         armed_imu_epoch=imu_snapshot.epoch;
     }
     /* Navigation already contains the complete chassis vx/vy/wz request.
-     * Do not generate another follow/spin yaw request on the lower board. */
+     * Do not generate another spin yaw request on the lower board. */
     const ChassisMode_e next_mode = navigation_snapshot.mode == BOARD_MODE_SPIN ? CHASSIS_SPIN :
-        (navigation_snapshot.mode == BOARD_MODE_FOLLOW ? CHASSIS_FOLLOW : CHASSIS_NO_FOLLOW);
+        CHASSIS_NO_FOLLOW;
     if (chassis.mode!=next_mode)
     {
-        /* 模式切换不继承跟随、航向或角速度积分，轮速PID保持连续。 */
-        PID_clear(&chassis_pid.follow);
+        /* 模式切换不继承航向或角速度积分，轮速PID保持连续。 */
         ResetHeading();
         spin_exit_pending=chassis.mode==CHASSIS_SPIN && next_mode!=CHASSIS_SPIN;
         ResetYaw();
@@ -558,14 +546,6 @@ static float HeadingRate(float manual)
     if (chassis.mode==CHASSIS_SPIN)
     {
         /* 小陀螺有独立旋转目标，禁止车体绝对航向保持介入。 */
-        ResetHeading();
-        chassis_control_debug.heading_target=angle;
-        return manual;
-    }
-    if (chassis.mode==CHASSIS_FOLLOW)
-    {
-        /* 云台偏角环已经给出旋转目标，不再叠加车体绝对航向保持。 */
-        spin_exit_pending=0;
         ResetHeading();
         chassis_control_debug.heading_target=angle;
         return manual;
@@ -617,7 +597,9 @@ static void ApplyYawRate(void)
     float target=HeadingRate(chassis.reference_rc.wz);
     const float command_max=chassis.mode==CHASSIS_SPIN ?
         fminf(CHASSIS_SPIN_COMMAND_MAX,fabsf(chassis.reference_rc.wz)+MAX_OUT_CHASSIS_YAW_RATE) :
-        CHASSIS_YAW_COMMAND_MAX;
+        /* 退出小陀螺的减速段 wz 仍可能高于普通上限，放行到小陀螺上限以内。 */
+        fmaxf(CHASSIS_YAW_COMMAND_MAX,
+              fminf(CHASSIS_SPIN_COMMAND_MAX,fabsf(chassis.reference_rc.wz)+MAX_OUT_CHASSIS_YAW_RATE));
     chassis_control_debug.yaw_requested=target;
     if (!CHASSIS_YAW_RATE_ENABLE) { chassis.reference.wz=target; return; }
     /* 角速度目标回零或反向清积分；航向保持时target来自更外层角度PID。 */
@@ -661,8 +643,12 @@ void ChassisReference(void)
 
     /* CAN2中的vx/vy已经由上板从G系转换到B系，下板不得二次旋转。 */
 
-    const float target_wz=fmaxf(-CHASSIS_RC_MAX_VELOCITY,
-        fminf(CHASSIS_RC_MAX_VELOCITY,navigation_snapshot.wz_rad_s));
+    /* 小陀螺角速度由上板按 CHASSIS_SPIN_WZ_MIN~MAX 规划，不再被普通模式的
+     * CHASSIS_RC_MAX_VELOCITY(4 rad/s) 夹住；退出小陀螺的减速段同样沿用该上限，避免一步削速。 */
+    const float wz_limit=fmaxf(CHASSIS_RC_MAX_VELOCITY,
+        CHASSIS_SPIN_COMMAND_MAX-MAX_OUT_CHASSIS_YAW_RATE);
+    const float target_wz=fmaxf(-wz_limit,
+        fminf(wz_limit,navigation_snapshot.wz_rad_s));
     chassis.reference_rc = (Reference_t){.vx = body_forward, .vy = body_left,
         .wz = target_wz};
 

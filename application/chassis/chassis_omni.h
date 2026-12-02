@@ -30,7 +30,6 @@
 typedef enum {
     CHASSIS_LOCK,      //底盘锁定，所有轮子速度设定为0
     CHASSIS_NO_FOLLOW, //底盘不跟随云台，平移方向仍以云台坐标系为准
-    CHASSIS_FOLLOW,    //底盘跟随云台Yaw
     CHASSIS_SPIN,      //小陀螺模式
 } ChassisMode_e;
 
@@ -44,7 +43,6 @@ typedef enum {
     pid_type_def body_velocity[2]; // Vx/Vy外环PI，输出速度修正m/s
     pid_type_def yaw_rate; // IMU整车角速度外环，输出Wz修正rad/s
     pid_type_def heading; // 航向角外环，输出目标角速度rad/s
-    pid_type_def follow; //云台跟随PID
 } PID_t;   
 
 /**

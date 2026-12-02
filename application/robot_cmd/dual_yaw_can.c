@@ -11,18 +11,23 @@ static BoardLinkTxDiagnostics_t tx_diagnostics;
 static BoardControlStatus_t published_status;
 static BigYawFeedback_t published_feedback;
 static BoardRefereeState_t published_referee;
+static BoardChassisReadiness_t published_readiness;
 static uint32_t status_ms;
 static uint32_t referee_ms;
+static uint32_t readiness_ms;
 static bool status_seen;
 static bool feedback_seen;
 static bool referee_published;
+static bool readiness_published;
 
 static BoardControlStatus_t received_status;
 static BigYawFeedback_t received_feedback;
 static BoardRefereeState_t received_referee;
+static BoardChassisReadiness_t received_readiness;
 static bool received_status_seen;
 static bool received_feedback_seen;
 static bool received_referee_seen;
+static bool received_readiness_seen;
 
 /*-------------------- 上板 -> 下板 (type = 5) 静态快照 --------------------*/
 static BoardNavigation_t published_navigation;
@@ -162,6 +167,29 @@ bool BoardLinkPackRefereeState(const BoardRefereeState_t *value, uint8_t data[8]
     return true;
 }
 
+bool BoardLinkPackChassisReadiness(const BoardChassisReadiness_t *value, uint8_t data[8])
+{
+    if (value == NULL || data == NULL || (value->flags & ~7U)) return false;
+
+    memset(data, 0, 8);
+    data[6] = DUAL_YAW_WIRE_V2 | value->flags;
+    data[7] = value->seq;
+    return true;
+}
+
+bool BoardLinkUnpackChassisReadiness(const uint8_t data[8], BoardChassisReadiness_t *value)
+{
+    if (data == NULL || value == NULL || !(data[6] & DUAL_YAW_WIRE_V2) ||
+        (data[6] & ~(DUAL_YAW_WIRE_V2 | 7U))) return false;
+
+    BoardChassisReadiness_t next = {
+        .flags = data[6] & 7U,
+        .seq = data[7]
+    };
+    *value = next;
+    return true;
+}
+
 bool BoardLinkUnpackRefereeState(const uint8_t data[8], BoardRefereeState_t *value)
 {
     if (data == NULL || value == NULL || !(data[6] & DUAL_YAW_WIRE_V2) ||
@@ -212,10 +240,12 @@ bool BoardLinkUnpackNavigation(const uint8_t data[8], BoardNavigation_t *value)
 bool BoardLinkPackYawCommand(const BigYawCommand_t *value, uint8_t data[8])
 {
     if (value == NULL || data == NULL || value->request > BIG_YAW_REQUEST_SCAN ||
-        !AngleValid(value->relative_target_rad)) return false;
+        !AngleValid(value->relative_target_rad) || !isfinite(value->rate_ff_rad_s))
+        return false;
 
     memset(data, 0, 8);
-    (void)PutScaled(data, value->relative_target_rad, DUAL_YAW_ANGLE_SCALE);
+    if (!PutScaled(data, value->relative_target_rad, DUAL_YAW_ANGLE_SCALE) ||
+        !PutScaled(data + 2, value->rate_ff_rad_s, DUAL_YAW_RATE_SCALE)) return false;
     data[6] = DUAL_YAW_WIRE_V2 | (value->valid ? 1U : 0U) |
               (uint8_t)(value->request << 1);
     data[7] = value->seq;
@@ -224,11 +254,12 @@ bool BoardLinkPackYawCommand(const BigYawCommand_t *value, uint8_t data[8])
 
 bool BoardLinkUnpackYawCommand(const uint8_t data[8], BigYawCommand_t *value)
 {
-    if (data == NULL || value == NULL || !ReservedZero(data) ||
+    if (data == NULL || value == NULL || data[4] != 0U || data[5] != 0U ||
         !(data[6] & DUAL_YAW_WIRE_V2) || (data[6] & ~0x87U)) return false;
 
     BigYawCommand_t next = {
         .relative_target_rad = GetScaled(data, DUAL_YAW_ANGLE_SCALE),
+        .rate_ff_rad_s = GetScaled(data + 2, DUAL_YAW_RATE_SCALE),
         .request = (data[6] >> 1) & 3U,
         .valid = (data[6] & 1U) != 0U,
         .seq = data[7]
@@ -310,6 +341,18 @@ void BoardLinkPublishRefereeState(const BoardRefereeState_t *value)
     published_referee = *value;
     referee_ms = HAL_GetTick();
     referee_published = true;
+    __set_PRIMASK(mask);
+}
+
+void BoardLinkPublishChassisReadiness(const BoardChassisReadiness_t *value)
+{
+    if (value == NULL || ROBOT_BOARD_ROLE != BOARD_ROLE_CHASSIS) return;
+
+    uint32_t mask = __get_PRIMASK();
+    __disable_irq();
+    published_readiness = *value;
+    readiness_ms = HAL_GetTick();
+    readiness_published = true;
     __set_PRIMASK(mask);
 }
 
@@ -531,6 +574,30 @@ static bool SendLowerRefereeFrame(uint32_t now)
     return true;
 }
 
+static bool SendLowerReadinessFrame(uint32_t now)
+{
+    static uint8_t readiness_seq;
+    BoardChassisReadiness_t readiness;
+
+    uint32_t mask = __get_PRIMASK();
+    __disable_irq();
+    readiness = published_readiness;
+    if (!readiness_published || (uint32_t)(now - readiness_ms) >= DUAL_YAW_TIMEOUT_MS)
+        memset(&readiness, 0, sizeof(readiness));
+    __set_PRIMASK(mask);
+
+    uint8_t data[8];
+    readiness.seq = readiness_seq;
+    if (!BoardLinkPackChassisReadiness(&readiness, data)) {
+        memset(data, 0, 8);
+        data[6] = DUAL_YAW_WIRE_V2;
+        data[7] = readiness.seq;
+    }
+    if (!SendPacket(DUAL_YAW_STATE_TYPE, DUAL_YAW_STATE_IDX_READINESS, data)) return false;
+    readiness_seq++;
+    return true;
+}
+
 /* 借鉴 Uart2CheckDurationAndSend 的分频错峰调度器 */
 static uint8_t RunStaggeredSchedule(
     BoardTxScheduleSlot_t *slots, size_t slot_count, uint32_t now)
@@ -576,6 +643,8 @@ uint8_t BoardLinkSendLoop(void)
         { DUAL_YAW_FAST_PERIOD_MS, DUAL_YAW_FAST_PHASE_MS, 0U, false, SendLowerFeedbackFrame },
         /* 低频裁判系统热量与弹速帧 (index = 2)：20 ms 周期，相位 4 ms（与 index 0/1 错峰） */
         { DUAL_YAW_SLOW_PERIOD_MS, DUAL_YAW_SLOW_PHASE_MS, 0U, false, SendLowerRefereeFrame },
+        /* 底盘就绪帧 (index = 3)：20 ms 周期，相位 6 ms，与 index 0/1/2 错峰 */
+        { DUAL_YAW_SLOW_PERIOD_MS, DUAL_YAW_READINESS_PHASE_MS, 0U, false, SendLowerReadinessFrame },
     };
 
     const uint32_t now = HAL_GetTick();
@@ -626,6 +695,16 @@ static bool ReceiveLowerState(uint16_t std_id, const uint8_t data[8], uint32_t n
             next.sample_ms = now;
             received_feedback = next;
             received_feedback_seen = true;
+            return true;
+        }
+        case DUAL_YAW_STATE_IDX_READINESS: {
+            BoardChassisReadiness_t next;
+            if (!BoardLinkUnpackChassisReadiness(data, &next) ||
+                !SequenceFresh(next.seq, received_readiness.seq, received_readiness.received_ms,
+                               received_readiness_seen, now)) return true;
+            next.received_ms = now;
+            received_readiness = next;
+            received_readiness_seen = true;
             return true;
         }
         case DUAL_YAW_STATE_IDX_REFEREE: {
@@ -757,6 +836,18 @@ bool BoardLinkGetBigYawFeedback(BigYawFeedback_t *out)
         !(out->flags & BIG_YAW_FEEDBACK_VALID) ||
         !(out->flags & BIG_YAW_MOTOR_ONLINE) ||
         (uint32_t)(HAL_GetTick() - out->sample_ms) >= DUAL_YAW_TIMEOUT_MS) {
+        memset(out, 0, sizeof(*out));
+        return false;
+    }
+    return true;
+}
+
+bool BoardLinkGetChassisReadiness(BoardChassisReadiness_t *out)
+{
+    if (out == NULL) return false;
+    CopySnapshot(out, &received_readiness, sizeof(*out));
+    if (ROBOT_BOARD_ROLE != BOARD_ROLE_GIMBAL || !received_readiness_seen ||
+        (uint32_t)(HAL_GetTick() - out->received_ms) >= DUAL_YAW_TIMEOUT_MS) {
         memset(out, 0, sizeof(*out));
         return false;
     }

@@ -175,14 +175,7 @@
 #define CHASSIS_HEADING_PERIOD_MS 20U
 #define CHASSIS_TELEMETRY_PERIOD_MS 20U // 50Hz，控制周期2ms
 
-//云台跟随角度环PID参数
-#define KP_CHASSIS_FOLLOW_GIMBAL (9.0f)
-#define KI_CHASSIS_FOLLOW_GIMBAL (0.0f)
-#define KD_CHASSIS_FOLLOW_GIMBAL (0.3f)
-#define MAX_IOUT_CHASSIS_FOLLOW_GIMBAL (0.0f)
-#define MAX_OUT_CHASSIS_FOLLOW_GIMBAL (9.0f)
-
-/* 参考basic_framework_LIF：右拨杆S1下=不跟随、中=跟随云台Yaw、上=小陀螺；
+/* 参考basic_framework_LIF：右拨杆S1下/中=不跟随（底盘跟随已删除）、上=小陀螺；
  * 左拨杆S2下/中/上仅在小陀螺模式选择6/8/10rad/s。
  * 上电及故障恢复要求三轴回中后才重新使能；遥控掉线等异常仍立即锁定。 */
 #define CHASSIS_RC_DEADLINE (30.0f)

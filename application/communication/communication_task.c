@@ -35,8 +35,7 @@ static void PublishLowerBoardSnapshots(void)
         if (chassis_status.initialized) value.flags |= BOARD_CHASSIS_INITIALIZED;
         if (chassis_status.armed) {
             value.flags |= BOARD_CHASSIS_ARMED;
-            value.mode = chassis_status.mode == CHASSIS_SPIN ? BOARD_MODE_SPIN :
-                (chassis_status.mode == CHASSIS_FOLLOW ? BOARD_MODE_FOLLOW : BOARD_MODE_NORMAL);
+            value.mode = chassis_status.mode == CHASSIS_SPIN ? BOARD_MODE_SPIN : BOARD_MODE_NORMAL;
         }
     }
     const bool referee_online = !GetRefereeOffline();
@@ -55,6 +54,15 @@ static void PublishLowerBoardSnapshots(void)
         .valid = shoot_data_valid,
     };
     BoardLinkPublishRefereeState(&referee_state);
+
+    /* index = 3: 底盘就绪（初始化 + 轮电机编码器在线 + 底盘 IMU 就绪），上板据此放行遥感输入。 */
+    BoardChassisReadiness_t readiness = {0};
+    if (ChassisReadStatus(&chassis_status)) {
+        if (chassis_status.initialized) readiness.flags |= CHASSIS_READY_INITIALIZED;
+        if (chassis_status.motors_online) readiness.flags |= CHASSIS_READY_MOTORS_ONLINE;
+        if (chassis_status.imu_ready) readiness.flags |= CHASSIS_READY_IMU;
+    }
+    BoardLinkPublishChassisReadiness(&readiness);
 }
 #else
 /* 收集上板（云台+发射机构）状态快照，写入板间链路发送缓存（index = 2，20 ms 错峰发送）。 */

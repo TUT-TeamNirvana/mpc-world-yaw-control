@@ -21,13 +21,13 @@
 #define DOUBLE_YAW_WORLD_CONFIG                         \
     {                                                   \
         .calibrated = true,                             \
-        .angle_kp = 10.0f,                              \
+        .angle_kp = 14.0f,                              \
         .speed_kp = 3000.0f,                            \
         .speed_ki = 250.0f,                             \
         .integral_max = 2200.0f,                        \
         .voltage_max = 20000.0f,                        \
         .world_rate_max = 6.0f,                         \
-        .world_accel_max = 10.0f,                       \
+        .world_accel_max = 50.0f,                       \
         .brake_accel = 20.0f,                           \
         .joint_limit = 1.22173048f,                     \
         .joint_margin = 0.10f,                          \
@@ -38,15 +38,27 @@
 static const WorldYawConfig double_yaw_world_config = DOUBLE_YAW_WORLD_CONFIG;
 
 /* Pitch：MPC 角/速/加速 → rate_cmd + j_pitch*accel 力矩前馈；重力在灵足 MIT 里另加。
- * 限位 ±0.492；到硬限清出界 rate/acc FF。死区仅 quiet hold（world_pitch.c）。 */
+ * 到硬限清出界 rate/acc FF。死区仅 quiet hold（world_pitch.c）。 */
+#ifndef DOUBLE_YAW_PITCH_IMU_TO_JOINT_SIGN
+#define DOUBLE_YAW_PITCH_IMU_TO_JOINT_SIGN (1.0f) /* 与 world_yaw.c 默认值一致 */
+#endif
+/* IMU 域俯仰硬限由关节软限位换算：IMU = SIGN·joint。
+ * 关节范围不对称（如 [-0.599, +0.492]），IMU 域也必须不对称，否则一侧被截断。 */
+#define DOUBLE_YAW_PITCH_IMU_MIN                                                    \
+    ((DOUBLE_YAW_PITCH_IMU_TO_JOINT_SIGN < 0.0f) ? -GIMBAL_UPPER_LIMIT_PITCH          \
+                                                 : GIMBAL_LOWER_LIMIT_PITCH)
+#define DOUBLE_YAW_PITCH_IMU_MAX                                                    \
+    ((DOUBLE_YAW_PITCH_IMU_TO_JOINT_SIGN < 0.0f) ? -GIMBAL_LOWER_LIMIT_PITCH          \
+                                                 : GIMBAL_UPPER_LIMIT_PITCH)
 #ifndef DOUBLE_YAW_WORLD_PITCH_CONFIG
 #define DOUBLE_YAW_WORLD_PITCH_CONFIG                   \
     {                                                   \
         .calibrated = true,                             \
-        .angle_kp = 8.0f,                               \
+        .angle_kp = 12.0f,                              \
         .world_rate_max = 6.5f,                         \
-        .world_accel_max = 8.0f,                        \
-        .joint_limit = 0.492f,                          \
+        .world_accel_max = 30.0f,                       \
+        .imu_min = DOUBLE_YAW_PITCH_IMU_MIN,            \
+        .imu_max = DOUBLE_YAW_PITCH_IMU_MAX,            \
         .joint_margin = 0.080f,                         \
         .j_pitch = DOUBLE_YAW_VISION_PITCH_ACC_FF_KA,   \
     }

@@ -25,7 +25,6 @@ void StatusLED_Update(void)
             if (s.armed && s.remote_online && s.motors_online &&
                 (!CHASSIS_YAW_RATE_ENABLE || s.imu_ready) && s.reason==CHASSIS_STOP_NONE) {
                 if (s.mode==CHASSIS_NO_FOLLOW) color=0xFF0000FFU;
-                else if (s.mode==CHASSIS_FOLLOW) color=0xFF00FFFFU;
                 else if (s.mode==CHASSIS_SPIN) color=0xFF00FF00U;
             }
         }

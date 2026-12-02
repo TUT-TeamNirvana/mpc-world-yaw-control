@@ -349,9 +349,9 @@ void ShootSetMode(void)
         SHOOT.rc->rc.s[SHOOT_MODE_CHANNEL] : RC_SW_DOWN;
     const bool mouse_left = VISION_REMOTE_INTERLOCK_ENABLE && SHOOT.rc != NULL &&
         SHOOT.rc->mouse.press_l != 0;
-    /* 左中才武装发射；左下只跟随视觉，禁止 visual_track 旁路使能。 */
+    /* 左上才武装发射（视觉跟随发弹）；左中跟随不发弹，左下纯遥控，禁止 visual_track 旁路使能。 */
     const bool shoot_armed = !VISION_REMOTE_INTERLOCK_ENABLE ||
-        switch_is_mid(shoot_switch);
+        switch_is_up(shoot_switch);
 
     if (shoot_armed) {
         ShootEnable(true);
@@ -372,7 +372,7 @@ void ShootSetMode(void)
         const bool auto_continuous = visual_fire;
         ShootRequestContinuous(manual_continuous || auto_continuous);
     } else {
-        /* 左下=只跟瞄不发弹；左上=键鼠且发射失能。 */
+        /* 左中=视觉跟随不发弹；左下=纯遥控，发射失能。 */
         (void)visual_track;
         ShootEnable(false);
     }
@@ -444,7 +444,7 @@ void ShootHandleException(void)
     (void)visual_track;
     const bool remote_interlock_ok = !VISION_REMOTE_INTERLOCK_ENABLE ||
         (!toe_is_error(DBUS_TOE) && SHOOT.rc != NULL &&
-         switch_is_mid(SHOOT.rc->rc.s[SHOOT_MODE_CHANNEL]));
+         switch_is_up(SHOOT.rc->rc.s[SHOOT_MODE_CHANNEL]));
 
     BoardRefereeState_t referee = {0};
     SHOOT.runtime.referee_online = BoardLinkGetRefereeState(&referee);

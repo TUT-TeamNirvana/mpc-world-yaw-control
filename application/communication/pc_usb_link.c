@@ -76,6 +76,13 @@ void PcUsbInit(void)
     __set_PRIMASK(mask);
 }
 
+/* 暂时关闭 mode=3（全向搜寻）接收：仅 0/1/2 视为有效指令。
+ * mode=3 帧仍计入在线与超时，但 command_valid=false，云台按“无视觉指令”处理。 */
+static bool PcUsbCommandAccepted(uint8_t mode)
+{
+    return mode == SP_VISION_AIM || mode == SP_VISION_AIM_FIRE;
+}
+
 void PcUsbRead(PcUsbSnapshot *out)
 {
     if (out == NULL) return;
@@ -90,7 +97,7 @@ void PcUsbRead(PcUsbSnapshot *out)
         memset(out, 0, sizeof(*out));
         return;
     }
-    out->command_valid = out->command.mode != SP_VISION_IDLE;
+    out->command_valid = PcUsbCommandAccepted(out->command.mode);
 }
 
 void PcUsbSetState(const SpGimbalState *new_state)
@@ -132,7 +139,7 @@ void PcUsbTaskStep(void)
     const uint32_t now = HAL_GetTick();
     PcUsbSnapshot next = {0};
     next.online = SpVisionCommandRead(&parser, now, &next.command);
-    next.command_valid = next.online && next.command.mode != SP_VISION_IDLE;
+    next.command_valid = next.online && PcUsbCommandAccepted(next.command.mode);
     next.command_received_ms = parser.command_ms;
     next.command_count = parser.command_count;
     uint32_t mask = __get_PRIMASK();
