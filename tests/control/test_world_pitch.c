@@ -10,7 +10,8 @@ static WorldPitchConfig config(void)
         .angle_kp = 4.0f,
         .world_rate_max = 2.0f,
         .world_accel_max = 200.0f,
-        .joint_limit = 0.45f,
+        .imu_min = -0.45f,
+        .imu_max = 0.45f,
         .joint_margin = 0.08f,
         .j_pitch = 0.0f,
     };
@@ -86,10 +87,10 @@ static void test_limit_clears_outbound_ff(void)
     WorldPitchState state = {0};
     WorldPitchOutput out;
     WorldPitchInput in = input(100);
-    in.angle = cfg.joint_limit;
+    in.angle = cfg.imu_max;
     in.rate = 1.0f;
     in.accel = 4.0f;
-    in.imu_pitch = cfg.joint_limit;
+    in.imu_pitch = cfg.imu_max;
     for (unsigned i = 0; i < 3; i++) {
         in.now_ms = in.received_ms = in.frame = 100 + 10 * i;
         WorldPitchStep(&state, &cfg, &in, &out);

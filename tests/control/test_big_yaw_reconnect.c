@@ -52,8 +52,8 @@ int main(void)
     assert(fabsf(debug.reference_rad - debug.accumulated_angle_rad - 1.1f) < 0.0001f);
     assert(BIG_YAW_MOTOR_SIGN * big_yaw_motor.set.vel > 0.0f);
 
-    /* 死区内（≤5°）：大 Yaw 停输出并粘住 */
-    command_target = 0.05f;
+    /* 死区内（≤DEADBAND）：大 Yaw 停输出并粘住 */
+    command_target = 0.5f * BIG_YAW_FOLLOW_DEADBAND_RAD;
     tick += 10U;
     GimbalObserver(); GimbalConsole();
     assert(big_yaw_cmd_hold);
@@ -71,15 +71,16 @@ int main(void)
     assert(big_yaw_cmd_hold);
     assert(big_yaw_motor.set.vel == 0.0f);
 
-    /* 仍小于 10° 退出阈：保持停 */
-    command_target = 0.14f;
+    /* 仍不超过退出阈（DEADBAND_OUT）：保持停 */
+    command_target = 0.5f * (BIG_YAW_FOLLOW_DEADBAND_RAD +
+                             BIG_YAW_FOLLOW_DEADBAND_OUT_RAD);
     tick += 10U;
     GimbalObserver(); GimbalConsole();
     assert(big_yaw_cmd_hold);
     assert(big_yaw_motor.set.vel == 0.0f);
 
-    /* 超过 10°：恢复跟随 */
-    command_target = 0.22f;
+    /* 超过退出阈：恢复跟随 */
+    command_target = 1.5f * BIG_YAW_FOLLOW_DEADBAND_OUT_RAD;
     tick += 10U;
     GimbalObserver(); GimbalConsole();
     assert(!big_yaw_cmd_hold);

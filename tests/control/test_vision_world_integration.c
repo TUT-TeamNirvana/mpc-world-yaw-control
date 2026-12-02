@@ -82,18 +82,41 @@ int main(void)
     assert(double_yaw.world_selected && double_yaw.world_output.tracking);
     assert(!double_yaw.search_latched && !double_yaw.search_world_goal_valid);
     assert(fabsf(double_yaw.world_output.inertia_ff) >= 40.0f - 1e-3f);
-    GimbalConsole();assert(double_yaw.output==double_yaw.world_output.voltage);
+    /* 斜率限制：每拍最多 12000·dt，需逐拍收敛到世界电压（1cc1912 有意设计）。 */
+    {
+        const float step_max = 12000.0f * double_yaw.dt + 1e-3f;
+        float prev = double_yaw.output;
+        for (unsigned k = 0; k < 16U; ++k) {
+            GimbalConsole();
+            assert(fabsf(double_yaw.output-prev)<=step_max);
+            prev = double_yaw.output;
+            if (fabsf(double_yaw.output-double_yaw.world_output.voltage)<1e-3f) break;
+        }
+        assert(fabsf(double_yaw.output-double_yaw.world_output.voltage)<1e-3f);
+    }
     double_yaw.now+=30;
     double_yaw.feedback.received_ms=double_yaw.now;
     assert(ApplyVisionCommand());assert(double_yaw.world_output.holding);
     assert(!double_yaw.world_output.fire_allowed);
     double_yaw.world_pose_valid=false;
-    assert(ApplyVisionCommand());GimbalConsole();assert(double_yaw.output==0);
+    /* 失效后同样受斜率限制，逐拍衰减到 0。 */
+    assert(ApplyVisionCommand());
+    {
+        const float step_max = 12000.0f * double_yaw.dt + 1e-3f;
+        float prev = double_yaw.output;
+        for (unsigned k = 0; k < 16U; ++k) {
+            GimbalConsole();
+            assert(fabsf(double_yaw.output-prev)<=step_max);
+            prev = double_yaw.output;
+            if (fabsf(double_yaw.output)<1e-3f) break;
+        }
+        assert(fabsf(double_yaw.output)<1e-3f);
+    }
     double_yaw.encoder_angle=0.25f;
     double_yaw.pc.command.mode=SP_VISION_SEARCH;
     assert(ApplyVisionCommand());assert(!double_yaw.world_selected);
-    /* Mode3：小 yaw 水平冻结，不走 enc→0。 */
-    assert(fabsf(double_yaw.small_target-double_yaw.imu_yaw_angle)<1e-6f);
+    /* Mode3：小 yaw 对齐大 yaw 正前方（enc→0）。 */
+    assert(fabsf(double_yaw.small_target-(double_yaw.imu_yaw_angle-0.25f))<1e-6f);
 
     /* 左下：仍授权跟随；AIM_FIRE 也不得开火。左上：取消授权。 */
     double_yaw.rc.rc.s[RC_SW_LEFT]=RC_SW_DOWN;

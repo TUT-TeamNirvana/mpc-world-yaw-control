@@ -64,6 +64,13 @@ $pitchWorldExe = Join-Path $outputDir 'world-pitch.exe'
 if ($LASTEXITCODE -ne 0) { throw 'World pitch compile failed' }
 & $pitchWorldExe
 if ($LASTEXITCODE -ne 0) { throw 'World pitch tests failed' }
+$pitchLimitExe = Join-Path $outputDir 'world-pitch-limits.exe'
+& $Compiler -std=c11 -O2 -Wall -Wextra -Werror @includes `
+    (Join-Path $PSScriptRoot 'test_world_pitch_limits.c') `
+    (Join-Path $projectRoot 'application/gimbal/world_pitch.c') -lm -o $pitchLimitExe
+if ($LASTEXITCODE -ne 0) { throw 'World pitch limits compile failed' }
+& $pitchLimitExe
+if ($LASTEXITCODE -ne 0) { throw 'World pitch limits tests failed' }
 $attitudeExe = Join-Path $outputDir 'imu-attitude.exe'
 & $Compiler -std=c11 -O2 -Wall -Wextra -Werror @includes `
     (Join-Path $PSScriptRoot 'test_imu_attitude.c') `

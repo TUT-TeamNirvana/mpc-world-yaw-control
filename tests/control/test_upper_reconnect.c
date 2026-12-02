@@ -1,6 +1,8 @@
 #include <assert.h>
 #include <stdio.h>
 #define DOUBLE_YAW_DIAG_LOG 0
+/* 测试覆盖：保留键鼠模式分支的既有断言（主干默认关闭左上键鼠入口）。 */
+#define KEYBOARD_MODE_ENTRY_ENABLE 1
 #include "hardware.h"
 #include "../../application/gimbal/double_yaw_control.c"
 
@@ -50,6 +52,21 @@ bool BoardLinkGetRefereeState(BoardRefereeState_t *out)
     memset(out, 0, sizeof(*out));
     return false;
 }
+/* 初始化门控桩：默认全部就绪，使既有用例保持原有语义。 */
+bool BoardLinkGetChassisReadiness(BoardChassisReadiness_t *out)
+{
+    memset(out, 0, sizeof(*out));
+    out->flags = CHASSIS_READY_INITIALIZED | CHASSIS_READY_MOTORS_ONLINE |
+                 CHASSIS_READY_IMU;
+    return true;
+}
+int SEGGER_RTT_printf(unsigned BufferIndex, const char *sFormat, ...)
+{
+    (void)BufferIndex;
+    (void)sFormat;
+    return 0;
+}
+bool LingzuPitchMitReady(void) { return true; }
 float GetImuVelocity(uint8_t axis)
 {
     (void)axis;
@@ -122,11 +139,19 @@ static void PrimeUpperReady(void)
     double_yaw.imu_yaw_angle = 0.6f;
     double_yaw.imu_yaw_rate = 0.0f;
     double_yaw.feedback.relative_angle = 0.4f;
-    double_yaw.feedback.chassis_rate = 1.0f;
+    double_yaw.feedback.chassis_rate = 0.0f;
     double_yaw.feedback.seen = double_yaw.status.seen = true;
     double_yaw.feedback.flags = DOUBLE_YAW_BIG_READY | DOUBLE_YAW_RATE_VALID;
     double_yaw.speed_feedforward = 0.7f;
     double_yaw.big_target = 0.4f;
+    /* 初始化门控：pitch 已回水平；有 PC 链路时 IMU 有效。 */
+    double_yaw.pitch_home_ready = true;
+    /* 生产路径由 ReadBoardSnapshots 写入；本测试只跑 Reference，直接给出下板就绪。 */
+    double_yaw.chassis_ready_flags = CHASSIS_READY_INITIALIZED |
+        CHASSIS_READY_MOTORS_ONLINE | CHASSIS_READY_IMU;
+#if PC_LINK_ENABLE
+    double_yaw.world_pose_valid = true;
+#endif
     left_switch = RC_SW_MID;
     right_switch = RC_SW_MID;
     keys = 0U;
@@ -139,40 +164,68 @@ static void PrimeUpperReady(void)
 
 int main(void)
 {
-    assert(fabsf(SpinWaveTarget(-0.5f * DOUBLE_YAW_PI) - 0.5f) < 0.0001f);
-    assert(fabsf(SpinWaveTarget(0.0f) - 1.15f) < 0.0001f);
-    assert(fabsf(SpinWaveTarget(0.5f * DOUBLE_YAW_PI) - 1.8f) < 0.0001f);
-    assert(fabsf(SpinWaveTarget(DOUBLE_YAW_PI) - 1.15f) < 0.0001f);
-    assert(fabsf(SpinWaveTarget(1.5f * DOUBLE_YAW_PI) - 0.5f) < 0.0001f);
+    assert(fabsf(SpinWaveTarget(-0.5f * DOUBLE_YAW_PI) - CHASSIS_SPIN_WZ_MIN) < 0.0001f);
+    assert(fabsf(SpinWaveTarget(0.0f) - CHASSIS_SPIN_WZ_CENTER) < 0.0001f);
+    assert(fabsf(SpinWaveTarget(0.5f * DOUBLE_YAW_PI) - CHASSIS_SPIN_WZ_MAX) < 0.0001f);
+    assert(fabsf(SpinWaveTarget(DOUBLE_YAW_PI) - CHASSIS_SPIN_WZ_CENTER) < 0.0001f);
+    assert(fabsf(SpinWaveTarget(1.5f * DOUBLE_YAW_PI) - CHASSIS_SPIN_WZ_MIN) < 0.0001f);
+    /* 0.4~1.2 转/秒 对应 2.513~7.540 rad/s。 */
+    assert(fabsf(CHASSIS_SPIN_WZ_MIN - 0.4f * 2.0f * DOUBLE_YAW_PI) < 0.0001f);
+    assert(fabsf(CHASSIS_SPIN_WZ_MAX - 1.2f * 2.0f * DOUBLE_YAW_PI) < 0.0001f);
 
     PrimeUpperReady();
     GimbalReference();
     assert(double_yaw.active && double_yaw.command_valid);
     assert(fabsf(double_yaw.manual_heading - 0.6f) < 0.0001f);
     assert(double_yaw.speed_feedforward == 0.0f);
-    assert(double_yaw.navigation.mode == BOARD_MODE_FOLLOW && double_yaw.navigation.wz_rad_s > 0.0f);
+    /* 右拨杆中位已删除底盘跟随：回落 NORMAL，旋转指令为0。 */
+    assert(double_yaw.navigation.mode == BOARD_MODE_NORMAL && double_yaw.navigation.wz_rad_s == 0.0f);
     /* encoder=0.2(>10°) 在死区外：大 Yaw 跟随编码器归中。 */
     assert(!double_yaw.big_yaw_follow_hold);
     assert(fabsf(double_yaw.big_target -
                  (double_yaw.feedback.relative_angle + double_yaw.encoder_angle)) < 0.0001f);
-    /* encoder=0.05(≤5°) 进入死区，回升到 0.14(≤10°) 仍粘住；回到 0.2(>10°) 再次退出。 */
-    double_yaw.encoder_angle = 0.05f;
+    /* 取值由死区宏推导：进入区(≤DEADBAND) 进入死区；回升到 (DEADBAND,OUT] 仍粘住；
+     * 回到 0.2(>OUT) 再次退出。 */
+    double_yaw.encoder_angle = 0.5f * BIG_YAW_FOLLOW_DEADBAND_RAD;
     GimbalReference();
     assert(double_yaw.big_yaw_follow_hold);
     assert(fabsf(double_yaw.big_target - double_yaw.feedback.relative_angle) < 0.0001f);
-    double_yaw.encoder_angle = 0.14f;
+    double_yaw.encoder_angle = 0.5f * (BIG_YAW_FOLLOW_DEADBAND_RAD +
+                                       BIG_YAW_FOLLOW_DEADBAND_OUT_RAD);
     GimbalReference();
     assert(double_yaw.big_yaw_follow_hold);
     assert(fabsf(double_yaw.big_target - double_yaw.feedback.relative_angle) < 0.0001f);
     double_yaw.encoder_angle = 0.2f;
     GimbalReference();
     assert(!double_yaw.big_yaw_follow_hold);
+    /* 退出小陀螺后底盘仍在减速：非 SPIN 但底盘实测在转时仍要反向补偿，
+     * 否则大 Yaw 会瞬间失去反向速度、再靠 P 项慢慢追回。 */
+    {
+        const float gain = (1.0f + BIG_YAW_ANGLE_KD) / BIG_YAW_RATE_FF_KV;
+        double_yaw.feedback.chassis_rate = 1.0f;
+        GimbalReference();
+        assert(double_yaw.navigation.mode == BOARD_MODE_NORMAL);
+        assert(fabsf(double_yaw.chassis_rate_ff + 1.0f * gain) < 0.0001f);
+        double_yaw.feedback.chassis_rate = 0.05f; /* 低于唤醒阈值：静止噪声不补偿 */
+        GimbalReference();
+        assert(double_yaw.chassis_rate_ff == 0.0f);
+        double_yaw.feedback.chassis_rate = 1.0f;
+        double_yaw.feedback.flags |= BIG_YAW_RATE_DEGRADED; /* 速度反馈降级：不补偿 */
+        GimbalReference();
+        assert(double_yaw.chassis_rate_ff == 0.0f);
+        double_yaw.feedback.flags &= ~BIG_YAW_RATE_DEGRADED;
+    }
     const float follow_wz_before_spin = double_yaw.navigation.wz_rad_s;
     const float big_target_before_spin = double_yaw.big_target;
     right_switch = RC_SW_UP;
     GimbalReference();
     assert(double_yaw.navigation.mode == BOARD_MODE_SPIN);
-    assert(double_yaw.big_target < big_target_before_spin);
+    /* 小陀螺不再叠 wz/Kp 角度偏移（会在 |wz|>π·Kp 时回绕）：目标仍为 rel+enc，
+     * 反向补偿改走速度前馈 -wz·(1+Kd)/KV。 */
+    assert(fabsf(double_yaw.big_target - big_target_before_spin) < 0.0001f);
+    assert(fabsf(double_yaw.chassis_rate_ff -
+                 (-double_yaw.feedback.chassis_rate * (1.0f + BIG_YAW_ANGLE_KD) /
+                  BIG_YAW_RATE_FF_KV)) < 0.0001f);
     assert(double_yaw.navigation.wz_rad_s > 0.0f);
     assert(fabsf(double_yaw.navigation.wz_rad_s - follow_wz_before_spin) <=
            CHASSIS_SPIN_SLEW_RATE * double_yaw.dt + 0.0001f);
@@ -200,7 +253,10 @@ int main(void)
     assert(double_yaw.navigation.wz_rad_s >= 0.0f);
     assert(spin_wz_before_exit - double_yaw.navigation.wz_rad_s <=
            CHASSIS_SPIN_SLEW_RATE * double_yaw.dt + 0.0001f);
-    for (unsigned i = 0; i < 60U; ++i) GimbalReference();
+    /* 从最高转速按斜率衰减到 0 所需拍数（由宏推导，留 20 拍余量）。 */
+    const unsigned decel_steps = (unsigned)(CHASSIS_SPIN_WZ_MAX /
+        (CHASSIS_SPIN_SLEW_RATE * double_yaw.dt)) + 20U;
+    for (unsigned i = 0; i < decel_steps; ++i) GimbalReference();
     assert(double_yaw.navigation.wz_rad_s == 0.0f);
     left_switch = RC_SW_UP;
     keys = KEY_PRESSED_OFFSET_W | KEY_PRESSED_OFFSET_Q;
@@ -234,7 +290,10 @@ int main(void)
     assert(fabsf(double_yaw.pitch_target_joint - pitch_before) < 0.0001f);
     pitch_stick = 660;
     for (unsigned i = 0; i < 200U; ++i) GimbalReference();
-    assert(double_yaw.pitch_target_joint == GIMBAL_UPPER_LIMIT_PITCH);
+    /* IMU 参考饱和会在关节到达上限前清零速度，关节最多少走一拍（RC_MAX_RATE·dt）。 */
+    assert(double_yaw.pitch_target_joint <= GIMBAL_UPPER_LIMIT_PITCH);
+    assert(double_yaw.pitch_target_joint >=
+           GIMBAL_UPPER_LIMIT_PITCH - DOUBLE_YAW_PITCH_RC_MAX_RATE * double_yaw.dt);
     assert(double_yaw.pitch_velocity_joint == 0.0f);
     pitch_stick = -660;
     for (unsigned i = 0; i < 400U; ++i) GimbalReference();
@@ -297,7 +356,8 @@ int main(void)
                             2.0f * DOUBLE_YAW_PI)) < 0.0001f);
     assert(fabsf(double_yaw.big_target -
                  (double_yaw.feedback.relative_angle + 0.5f)) < 0.0001f);
-    assert(fabsf(double_yaw.small_target - double_yaw.imu_yaw_angle) < 0.0001f);
+    assert(fabsf(double_yaw.small_target -
+                 (double_yaw.imu_yaw_angle - double_yaw.encoder_angle)) < 0.0001f);
     const float latched_world_goal = double_yaw.search_world_goal;
     double_yaw.encoder_angle = 0.35f; /* 若误走编码器归中，会盖掉扫描目标 */
     double_yaw.world_pose.platform_yaw = 0.35f;

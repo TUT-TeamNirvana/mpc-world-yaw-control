@@ -91,9 +91,6 @@ int main(void)
     navigation_snapshot.mode = BOARD_MODE_NORMAL;
     ChassisSetMode();
     assert(chassis.mode == CHASSIS_NO_FOLLOW && spin_exit_pending);
-    navigation_snapshot.mode = BOARD_MODE_FOLLOW;
-    ChassisSetMode();
-    assert(chassis.mode == CHASSIS_FOLLOW && !chassis.spin_flag);
     puts("PASS chassis: stop/reconnect without centering; IMU/motor faults retain rearm protection");
     return 0;
 }

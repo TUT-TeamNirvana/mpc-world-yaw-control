@@ -92,12 +92,16 @@ static void CheckCodec(void)
     feedback.chassis_rate_rad_s = NAN;
     assert(!BoardLinkPackFeedback(&feedback, bytes));
     BigYawCommand_t command = {.relative_target_rad = -1.25f,
+        .rate_ff_rad_s = 2.345f,
         .request = BIG_YAW_REQUEST_AIM, .valid = true};
     BigYawCommand_t command_decoded;
     assert(BoardLinkPackYawCommand(&command, bytes));
     assert(BoardLinkUnpackYawCommand(bytes, &command_decoded));
     assert(command_decoded.valid &&
-           fabsf(command_decoded.relative_target_rad + 1.25f) < 0.00006f);
+           fabsf(command_decoded.relative_target_rad + 1.25f) < 0.00006f &&
+           fabsf(command_decoded.rate_ff_rad_s - 2.345f) < 0.001f);
+    bytes[4] = 1U;
+    assert(!BoardLinkUnpackYawCommand(bytes, &command_decoded));
     BoardRefereeState_t referee = {.shooter_heat = 12, .shooter_heat_limit = 200,
         .bullet_speed_m_s = 23.45f, .team_color = 1U, .valid = true};
     BoardRefereeState_t referee_decoded;
