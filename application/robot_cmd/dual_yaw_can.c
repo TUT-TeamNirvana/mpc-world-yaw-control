@@ -453,30 +453,6 @@ static bool SendUpperNavigationFrame(uint32_t now)
     return true;
 }
 
-static bool SendUpperBigYawCommandFrame(uint32_t now)
-{
-    static uint8_t command_seq;
-    BigYawCommand_t command;
-
-    uint32_t mask = __get_PRIMASK();
-    __disable_irq();
-    command = published_command;
-    if (!command_published || (uint32_t)(now - command_ms) >= DUAL_YAW_TIMEOUT_MS)
-        memset(&command, 0, sizeof(command));
-    __set_PRIMASK(mask);
-
-    uint8_t data[8];
-    command.seq = command_seq;
-    if (!BoardLinkPackYawCommand(&command, data)) {
-        memset(data, 0, 8);
-        data[6] = DUAL_YAW_WIRE_V2;
-        data[7] = command.seq;
-    }
-    if (!SendPacket(DUAL_YAW_COMMAND_TYPE, DUAL_YAW_CMD_IDX_BIG_YAW, data)) return false;
-    command_seq++;
-    return true;
-}
-
 static bool SendUpperStateFrame(uint32_t now)
 {
     static uint8_t upper_state_seq;
@@ -630,17 +606,17 @@ static uint8_t RunStaggeredSchedule(
 uint8_t BoardLinkSendLoop(void)
 {
     static BoardTxScheduleSlot_t upper_slots[] = {
-        /* 高频运动控制帧：10 ms 周期，相位 0 ms */
+        /* 高频运动控制帧：10 ms 周期，相位 0 ms（大 Yaw 已由上板 CAN2 直控，不再发 0x551） */
         { DUAL_YAW_FAST_PERIOD_MS, DUAL_YAW_FAST_PHASE_MS, 0U, false, SendUpperNavigationFrame },
-        { DUAL_YAW_FAST_PERIOD_MS, DUAL_YAW_FAST_PHASE_MS, 0U, false, SendUpperBigYawCommandFrame },
-        /* 低频扩展状态帧 (index = 2)：20 ms 周期，相位 4 ms（与 index 0/1 错峰） */
+        /* 低频扩展状态帧 (index = 2)：20 ms 周期，相位 4 ms（与 index 0 错峰） */
         { DUAL_YAW_SLOW_PERIOD_MS, DUAL_YAW_SLOW_PHASE_MS, 0U, false, SendUpperStateFrame },
     };
 
     static BoardTxScheduleSlot_t lower_slots[] = {
-        /* 高频状态与大 Yaw 反馈帧：10 ms 周期，相位 0 ms */
+        /* 最高频底盘角速度反馈帧 (index = 1)：2 ms 周期（500Hz），供上板大 Yaw 反向前馈 */
+        { DUAL_YAW_RATE_PERIOD_MS, DUAL_YAW_FAST_PHASE_MS, 0U, false, SendLowerFeedbackFrame },
+        /* 高频状态帧 (index = 0)：10 ms 周期，相位 0 ms */
         { DUAL_YAW_FAST_PERIOD_MS, DUAL_YAW_FAST_PHASE_MS, 0U, false, SendLowerStatusFrame },
-        { DUAL_YAW_FAST_PERIOD_MS, DUAL_YAW_FAST_PHASE_MS, 0U, false, SendLowerFeedbackFrame },
         /* 低频裁判系统热量与弹速帧 (index = 2)：20 ms 周期，相位 4 ms（与 index 0/1 错峰） */
         { DUAL_YAW_SLOW_PERIOD_MS, DUAL_YAW_SLOW_PHASE_MS, 0U, false, SendLowerRefereeFrame },
         /* 底盘就绪帧 (index = 3)：20 ms 周期，相位 6 ms，与 index 0/1/2 错峰 */

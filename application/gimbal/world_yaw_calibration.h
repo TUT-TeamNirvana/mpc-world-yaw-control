@@ -21,13 +21,13 @@
 #define DOUBLE_YAW_WORLD_CONFIG                         \
     {                                                   \
         .calibrated = true,                             \
-        .angle_kp = 14.0f,                              \
-        .speed_kp = 3000.0f,                            \
+        .angle_kp = 20.0f,                              \
+        .speed_kp = 3500.0f,                            \
         .speed_ki = 250.0f,                             \
         .integral_max = 2200.0f,                        \
         .voltage_max = 20000.0f,                        \
-        .world_rate_max = 6.0f,                         \
-        .world_accel_max = 50.0f,                       \
+        .world_rate_max = 7.5f,                         \
+        .world_accel_max = 60.0f,                       \
         .brake_accel = 20.0f,                           \
         .joint_limit = 1.22173048f,                     \
         .joint_margin = 0.10f,                          \

@@ -35,6 +35,7 @@
  * - 低频扩展状态帧 (index 2):    20 ms 周期，相位 4 ms（与高频帧严格错开）
  * - 上板遥控器转发帧 (RC 0, 1):  16 ms 周期，相位 2 ms（若遇同 tick 已发帧则顺延下一 tick） */
 #define DUAL_YAW_PERIOD_MS              10U
+#define DUAL_YAW_RATE_PERIOD_MS         2U   /* 下板底盘角速度高频上报周期 2ms (500Hz) */
 #define DUAL_YAW_FAST_PERIOD_MS         10U
 #define DUAL_YAW_SLOW_PERIOD_MS         20U
 #define DUAL_YAW_FAST_PHASE_MS          0U

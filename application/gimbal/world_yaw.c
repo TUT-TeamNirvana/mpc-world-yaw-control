@@ -155,7 +155,8 @@ void WorldYawStep(WorldYawState *s, const WorldYawConfig *c, const WorldYawInput
     }
     o->tracking = fresh && s->good_frames >= WORLD_YAW_RECOVERY_FRAMES;
     if (o->tracking) {
-        const float t = age * 0.001f;
+        /* 仅外推最近 30ms（覆盖正常 64~100Hz 帧间隔与 1 帧抖动），避免上位机偶发卡顿时外推甩飞。 */
+        const float t = clamp(age * 0.001f, 0.0f, 0.030f);
         o->angle_reference = wrap(in->angle + in->rate * t + 0.5f * in->accel * t * t);
         o->rate_reference = in->rate + in->accel * t;
         o->accel_reference = in->accel;
@@ -201,7 +202,7 @@ void WorldYawStep(WorldYawState *s, const WorldYawConfig *c, const WorldYawInput
     float ramped = s->last_rate_target +
                    clamp(target - s->last_rate_target, -c->world_accel_max * in->dt,
                          c->world_accel_max * in->dt);
-    if (fabsf(ramped - target) > 1e-5f) o->limited = true;
+    const bool accel_ramped = fabsf(ramped - target) > 1e-5f;
     target = ramped;
 
     const float jac = in->pose.joint_jacobian;
@@ -218,7 +219,7 @@ void WorldYawStep(WorldYawState *s, const WorldYawConfig *c, const WorldYawInput
         target = platform_rate + jac * relative;
         o->limited = true;
     }
-    if (o->limited)
+    if (o->limited || accel_ramped)
         o->accel_reference = clamp((target - s->last_rate_target) / in->dt, -c->world_accel_max,
                                    c->world_accel_max);
 

@@ -77,7 +77,8 @@ void WorldPitchStep(WorldPitchState *s, const WorldPitchConfig *c,
     o->tracking = fresh && s->good_frames >= WORLD_PITCH_RECOVERY_FRAMES;
 
     if (o->tracking) {
-        const float t = age * 0.001f;
+        /* 仅外推最近 30ms（覆盖正常 64~100Hz 帧间隔与 1 帧抖动），避免上位机偶发卡顿时外推甩飞。 */
+        const float t = clamp(age * 0.001f, 0.0f, 0.030f);
         const float rate =
             clamp(in->rate, -c->world_rate_max, c->world_rate_max);
         const float accel =

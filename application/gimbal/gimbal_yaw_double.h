@@ -12,8 +12,8 @@
 #define BIG_YAW_OUTPUT_ENABLE 1
 #endif
 
-#define BIG_YAW_CONTROL_PERIOD_MS 10U
-#define BIG_YAW_CONTROL_MAX_GAP_MS 30U
+#define BIG_YAW_CONTROL_PERIOD_MS 2U
+#define BIG_YAW_CONTROL_MAX_GAP_MS 20U
 /* DM4310 约 10 ms 回一次反馈，而通用在线判定门限也是 10 ms（MOTOR_STABLE_RUNNING_TIME），
  * 1 ms 抖动就会误判离线一拍，进而让上板清零小陀螺。离线必须持续超过该时间才算真离线。 */
 #define BIG_YAW_ONLINE_DEBOUNCE_MS 50U
@@ -30,37 +30,42 @@
 #endif
 
 #define BIG_YAW_ID 5U
-#define BIG_YAW_CAN 1U
+#define BIG_YAW_CAN 2U
 #define BIG_YAW_FEEDBACK_ID 0x000U
 #define BIG_YAW_REDUCTION_RATIO 10.0f
 #define BIG_YAW_DRIVER_VMAX_RAD_S 30.0f
 #define BIG_YAW_DIRECTION 1
 #define BIG_YAW_MECHANICAL_ZERO_XOUT_RAD (-0.0859029293f)
 
-/* 速度 = Kp×编码器差 − Kd×关节速度 + Kff×小Yaw期望角速度。
- * 等效比例增益 Kp/(1+Kd) 须落在稳定区内：Kp=6/Kd=0.1 → 5.45 会在 ~3.3Hz 起振；
- * Kp=2.5/Kd=0.1 → 2.27（昨日 Kp=6/Kd=1.5 的 2.4 已验证稳定）。
- * 匀速追随稳态误差 ≈ (1+Kd−Kff)/Kp·ω。 */
-#define BIG_YAW_ANGLE_KP 2.8f
-#define BIG_YAW_ANGLE_KD 0.6f
+/* 上板直控 CAN2 大 Yaw（DM-J4310 速度模式）：
+ * - 追随模式直接以小 Yaw 编码器角为误差，经单处连续软死区后做比例控制；
+ * - 去掉 10ms 离散伪微分(-Kd*v)与死区反向急刹，靠驱动器内部速度环提供阻尼；
+ * - 对前馈做一阶低通、对最终速度指令做加速度限幅，适配大 Yaw 载弹大惯量。 */
+#define BIG_YAW_ANGLE_KP 2.0f
 #define BIG_YAW_SPEED_MAX_RAD_S 15.0f
-/* 前馈增益。稳态滞后 ∝ (1+Kd−Kff)，Kd=0.3 时 Kff=1.3 为理论完全抵消点；
- * 0.95→1.15 使滞后降到约 43%，留 0.15 余量避免反转时过冲。 */
-#define BIG_YAW_RATE_FF_KV 1.15f
+/* 速度前馈增益（略小于 1 留余量，避免载弹反转过冲）。 */
+#define BIG_YAW_RATE_FF_KV 0.90f
 /* 手动/视觉前馈限幅，与大 Yaw 输出上限 BIG_YAW_SPEED_MAX_RAD_S 解耦。 */
 #define BIG_YAW_RATE_FF_MAX_RAD_S 12.0f
-/* 小陀螺反向前馈 = -wz·(1+Kd)/KV，1.2 转/秒(7.54 rad/s) 时约 10.3 rad/s，需单独放宽上限；
- * 否则前馈被压住、大 Yaw 追不上，小 Yaw 编码器被持续推向限位。输出仍受 BIG_YAW_SPEED_MAX_RAD_S 限幅。 */
+/* 小陀螺底盘反向补偿上限（rad/s）。 */
 #define BIG_YAW_SPIN_RATE_FF_MAX_RAD_S 12.0f
 #define BIG_YAW_FF_WAKE_RATE_RAD_S 0.15f
-/* 小 Yaw 编码器死区：进入 ±2° 后大 Yaw 停止跟随；须超过 ±4° 才再追，
- * 避开静止微抖/机械回差，同时保证镜头转动时大 Yaw 及时跟随。 */
-#define BIG_YAW_FOLLOW_DEADBAND_RAD 0.034906585f       /* 2° 进入 */
-#define BIG_YAW_FOLLOW_DEADBAND_OUT_RAD 0.069813170f   /* 4° 退出 */
+/* 连续软死区（2°）：|e|<=d 时有效误差为 0，超过 d 后从 0 平滑线性增长，无边界阶跃。 */
+#define BIG_YAW_SOFT_DEADBAND_RAD 0.034906585f
+/* 大 Yaw 加速度限幅（rad/s^2）：适配弹丸存放在大 Yaw 上的大惯量，同时覆盖小陀螺 3.6 rad/s^2 斜坡。 */
+#define BIG_YAW_ACCEL_MAX_RAD_S2 15.0f
+/* 手动/视觉速度前馈一阶低通时间常数（s），抑制松杆时前馈断崖归零冲击。 */
+#define BIG_YAW_FF_LPF_TAU_S 0.04f
+/* 底盘实测 IMU 角加速度超前补偿（方案 2）：v_comp = -wz_imu - K_lead * alpha_imu_lpf，
+ * 配合下板 2ms(500Hz) 上报，兼顾主动小陀螺变速与被动受撞击角加速度补偿。 */
+#define BIG_YAW_CHASSIS_ACCEL_LEAD_S 0.04f
+#define BIG_YAW_CHASSIS_ACCEL_LPF_TAU_S 0.02f
+#define BIG_YAW_CHASSIS_ACCEL_MAX_RAD_S2 15.0f
 #define BIG_YAW_MOTOR_SIGN (CHASSIS_GIMBAL_YAW_SIGN * BIG_YAW_DIRECTION)
-_Static_assert(BIG_YAW_FOLLOW_DEADBAND_RAD > 0.0f, "deadband must be positive");
-_Static_assert(BIG_YAW_FOLLOW_DEADBAND_OUT_RAD > BIG_YAW_FOLLOW_DEADBAND_RAD,
-               "deadband-out must be wider than deadband");
+_Static_assert(BIG_YAW_SOFT_DEADBAND_RAD >= 0.0f, "soft deadband must be non-negative");
+_Static_assert(BIG_YAW_ACCEL_MAX_RAD_S2 > 0.0f, "accel limit must be positive");
+_Static_assert(BIG_YAW_FF_LPF_TAU_S >= 0.0f, "ff lpf tau must be non-negative");
+_Static_assert(BIG_YAW_CHASSIS_ACCEL_LEAD_S >= 0.0f, "chassis accel lead must be non-negative");
 
 #define BIG_YAW_HOME_KP 4.0f
 #define BIG_YAW_HOME_MAX_RATE_RAD_S 1.0f

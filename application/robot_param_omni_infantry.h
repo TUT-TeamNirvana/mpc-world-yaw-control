@@ -15,8 +15,8 @@
 
 #define CHASSIS_TYPE CHASSIS_OMNI_WHEEL         // 选择底盘类型
 #define GIMBAL_TYPE GIMBAL_DOUBLE_YAW      // 选择云台类型
-#define GIMBAL_YAW_DOUBLE_ENABLE 1                // 下板专用大Yaw控制器
-#define GIMBAL_CONTROL_TIME 10                    // 大Yaw闭环与双板功能周期10ms
+#define GIMBAL_YAW_DOUBLE_ENABLE 0         // 大Yaw已迁至上板CAN2，下板禁止收发DM4310
+#define GIMBAL_CONTROL_TIME 2                     // 下板底盘IMU角速度采集上报周期2ms (500Hz)
 #define SHOOT_TYPE SHOOT_NONE            // 选择发射机构类型
 #define CONTROL_TYPE CHASSIS_ONLY          // 选择控制类型
 #ifndef PC_LINK_ENABLE

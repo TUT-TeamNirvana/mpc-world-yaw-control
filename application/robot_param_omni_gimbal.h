@@ -14,7 +14,9 @@
 #include "robot_typedef.h"
 
 #define CHASSIS_TYPE CHASSIS_NONE  // 本工程不控制底盘
-#define GIMBAL_YAW_DOUBLE_ENABLE 0
+#define GIMBAL_YAW_DOUBLE_ENABLE 1  // 上板 CAN2 直控大 Yaw DM-J4310
+/* DM-J4310 编码器正方向与云台/底盘 Yaw 正方向相反（与原下板标定一致）。 */
+#define CHASSIS_GIMBAL_YAW_SIGN (-1)
 /* 裁判系统串口只接在下板（底盘）；上板不占用 USART6，热量/弹速走板间帧 index=2。 */
 #define REFEREE_COMM_ENABLE 0
 #define REFEREE_POWER_LIMIT_ENABLE 0
@@ -273,8 +275,8 @@
 #define DOUBLE_YAW_SMALL_DIRECTION 1
 #define DOUBLE_YAW_SMALL_MID_ECD 7661U
 #define DOUBLE_YAW_SMALL_LIMIT_RAD 1.22173048f  // +/-70 deg
-#define DOUBLE_YAW_CONTROL_PERIOD_MS 10U
-#define DOUBLE_YAW_CONTROL_MAX_GAP_MS 30U
+#define DOUBLE_YAW_CONTROL_PERIOD_MS 2U
+#define DOUBLE_YAW_CONTROL_MAX_GAP_MS 20U
 #define DOUBLE_YAW_STARTUP_MS 700U
 /* 双板运行：等待下板状态和大Yaw就绪，掉线时暂停、恢复后自动继续。 */
 #define DOUBLE_YAW_REQUIRE_PEER 1
@@ -304,10 +306,10 @@
 #define DOUBLE_YAW_SPEED_MAX 7.8f// 速度环输出上限(最大角速度)
 #define DOUBLE_YAW_ANGLE_KP 50.0f// 角度环 Kp
 #define DOUBLE_YAW_ANGLE_KI 0.0f// 角度环 Ki
-#define DOUBLE_YAW_ANGLE_KD 5.0f// 角度环 Kd
+#define DOUBLE_YAW_ANGLE_KD 1.0f// 角度环 Kd（由 10ms 的 5.0 按 2ms 周期等比折算）
 #define DOUBLE_YAW_ANGLE_IOUT_MAX 0.55f// 角度环积分限幅
 #define DOUBLE_YAW_SPEED_KP 3700.0f// 速度环 Kp
-#define DOUBLE_YAW_SPEED_KI 3.0f// 速度环 Ki
+#define DOUBLE_YAW_SPEED_KI 0.6f// 速度环 Ki（由 10ms 的 3.0 按 2ms 周期等比折算）
 #define DOUBLE_YAW_SPEED_KD 0.0f// 速度环 Kd
 #define DOUBLE_YAW_VOLTAGE_MAX 26000.0f// 输出电流/电压限幅
 //回零标定
@@ -336,8 +338,8 @@
  * 符号：yaw 左+；pitch 下+上-；pitch 角/速/加同号映射，禁止只反位置环。
  * 咔哒/冲击：ka/kv 全 0 作基线；无咔哒再开小 kv，最后才开 ka。
  * 2026-12-01：对比跟随，前馈暂回 0。 */
-#define DOUBLE_YAW_VISION_YAW_VEL_FF_KV (0.0f)
-#define DOUBLE_YAW_VISION_PITCH_VEL_FF_KV (0.0f)
+#define DOUBLE_YAW_VISION_YAW_VEL_FF_KV (0.75f)
+#define DOUBLE_YAW_VISION_PITCH_VEL_FF_KV (0.70f)
 #define DOUBLE_YAW_VISION_YAW_ACC_FF_KA (0.0f)
 #define DOUBLE_YAW_VISION_PITCH_ACC_FF_KA (0.0f)
 #define DOUBLE_YAW_GYRO_VARIANCE 0.00001f
@@ -394,9 +396,9 @@
 #define TRIGGER_MOTOR_CAN 1
 #define FRIC_MOTOR_R_CAN 1
 #define FRIC_MOTOR_L_CAN 1
-/* Pitch EL05 Ext 与 0x200 射击帧共享 CAN1 三邮箱；2 ms 已满足摩擦轮电流环，
- * 把发射任务从 1 kHz 降到 500 Hz，给 Pitch 握手/MIT 帧留出发送窗口。 */
-#define SHOOT_CONTROL_TIME 2
+/* Pitch EL05 Ext 与 0x200 射击帧共享 CAN1 三邮箱；
+ * 小 Yaw/Pitch 保持 2ms(500Hz)，发射任务降到 10ms(100Hz) 以大幅降低 CAN1 发送邮箱竞争。 */
+#define SHOOT_CONTROL_TIME 10
 
 //电机std_id
 #define STD_ID 0x200
