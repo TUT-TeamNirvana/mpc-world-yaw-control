@@ -86,3 +86,10 @@ $visionExe = Join-Path $outputDir 'vision-world.exe'
 if ($LASTEXITCODE -ne 0) { throw 'Vision world integration compile failed' }
 & $visionExe
 if ($LASTEXITCODE -ne 0) { throw 'Vision world integration tests failed' }
+$peerGateExe = Join-Path $outputDir 'peer-feedback-gate.exe'
+& $Compiler -std=c11 -O2 -fwhole-program -ffunction-sections -fdata-sections '-Wl,--gc-sections' `
+    -Wall -Wextra -Werror -DROBOT_BOARD_ROLE=1 -DPC_LINK_ENABLE=1 @includes `
+    (Join-Path $PSScriptRoot 'test_peer_feedback_gate.c') -lm -o $peerGateExe
+if ($LASTEXITCODE -ne 0) { throw 'Peer feedback gate compile failed' }
+& $peerGateExe
+if ($LASTEXITCODE -ne 0) { throw 'Peer feedback gate tests failed' }

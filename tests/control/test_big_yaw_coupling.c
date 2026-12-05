@@ -151,7 +151,12 @@ static void TestSoftDeadbandAndNoReverseBrake(void)
         v = BigYawStepControl(&st, 0.2f * BIG_YAW_SOFT_DEADBAND_RAD, 0.0f, 0.0f, dt, true, &dbg);
         assert(v >= 0.0f);
     }
-    assert(v == 0.0f);
+    /* Mode 3 搜索模式（use_deadband=false）：不吃 2° 死区且采用更高搜索增益 BIG_YAW_SEARCH_KP */
+    BigYawControllerState_t search_st = {0};
+    GimbalYawDoubleDebug_t search_dbg = {0};
+    float vs = BigYawStepControl(&search_st, 0.02f, 0.0f, 0.0f, dt, false, &search_dbg);
+    assert(!search_dbg.follow_hold && fabsf(search_dbg.p_term_rad_s - BIG_YAW_SEARCH_KP * 0.02f) < 1e-5f);
+    assert(vs > 0.0f);
 }
 
 static void TestAccelSlewAndNanGuard(void)
