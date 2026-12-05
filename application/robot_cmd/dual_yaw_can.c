@@ -808,9 +808,9 @@ bool BoardLinkGetBigYawFeedback(BigYawFeedback_t *out)
 {
     if (out == NULL) return false;
     CopySnapshot(out, &received_feedback, sizeof(*out));
+    /* 大 Yaw 电机已迁上板 CAN2：本帧是下板底盘角速度遥测，不再要求 MOTOR_ONLINE。 */
     if (ROBOT_BOARD_ROLE != BOARD_ROLE_GIMBAL ||
         !(out->flags & BIG_YAW_FEEDBACK_VALID) ||
-        !(out->flags & BIG_YAW_MOTOR_ONLINE) ||
         (uint32_t)(HAL_GetTick() - out->sample_ms) >= DUAL_YAW_TIMEOUT_MS) {
         memset(out, 0, sizeof(*out));
         return false;

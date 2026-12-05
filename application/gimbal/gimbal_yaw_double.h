@@ -42,16 +42,21 @@
  * - 去掉 10ms 离散伪微分(-Kd*v)与死区反向急刹，靠驱动器内部速度环提供阻尼；
  * - 对前馈做一阶低通、对最终速度指令做加速度限幅，适配大 Yaw 载弹大惯量。 */
 #define BIG_YAW_ANGLE_KP 2.0f
+/* Mode 3 全向搜寻专用比例增益（仍受加速度与速度上限保护），缩短大角度转头收尾时间。 */
+#define BIG_YAW_SEARCH_KP 3.5f
+#define BIG_YAW_SEARCH_SETTLE_RAD 0.13962634f    /* 8°：未到位前禁止 30fps 延迟帧重锁 */
+#define BIG_YAW_SEARCH_RETARGET_RAD 0.52359878f  /* 30°：新世界目标跳变超过此值允许立即换目标 */
 #define BIG_YAW_SPEED_MAX_RAD_S 15.0f
-/* 速度前馈增益（略小于 1 留余量，避免载弹反转过冲）。 */
-#define BIG_YAW_RATE_FF_KV 0.90f
+/* 速度前馈增益（1.0 = 100% 速度前馈）。 */
+#define BIG_YAW_RATE_FF_KV 1.0f
 /* 手动/视觉前馈限幅，与大 Yaw 输出上限 BIG_YAW_SPEED_MAX_RAD_S 解耦。 */
 #define BIG_YAW_RATE_FF_MAX_RAD_S 12.0f
 /* 小陀螺底盘反向补偿上限（rad/s）。 */
 #define BIG_YAW_SPIN_RATE_FF_MAX_RAD_S 12.0f
 #define BIG_YAW_FF_WAKE_RATE_RAD_S 0.15f
-/* 连续软死区（2°）：|e|<=d 时有效误差为 0，超过 d 后从 0 平滑线性增长，无边界阶跃。 */
-#define BIG_YAW_SOFT_DEADBAND_RAD 0.034906585f
+/* 连续软死区（8°）：|e|<=d 时有效误差为 0，超过 d 后从 0 平滑线性增长，无边界阶跃，
+ * 让小 Yaw（±70°行程）充分吸收对方小陀螺切板等高频微摆，防止大 Yaw 频繁抖动。 */
+#define BIG_YAW_SOFT_DEADBAND_RAD 0.13962634f
 /* 大 Yaw 加速度限幅（rad/s^2）：适配弹丸存放在大 Yaw 上的大惯量，同时覆盖小陀螺 3.6 rad/s^2 斜坡。 */
 #define BIG_YAW_ACCEL_MAX_RAD_S2 15.0f
 /* 手动/视觉速度前馈一阶低通时间常数（s），抑制松杆时前馈断崖归零冲击。 */

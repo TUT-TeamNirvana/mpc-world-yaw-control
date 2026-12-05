@@ -67,8 +67,8 @@ enum {
 /* BOARD_MODE_RESERVED 为已删除的底盘跟随模式占位，保留线上取值以免改动协议编号。 */
 enum { BOARD_MODE_DISABLED, BOARD_MODE_NORMAL, BOARD_MODE_RESERVED, BOARD_MODE_SPIN };
 enum {
-    BIG_YAW_FEEDBACK_VALID = 1U << 0,
-    BIG_YAW_MOTOR_ONLINE = 1U << 1,
+    BIG_YAW_FEEDBACK_VALID = 1U << 0, /* 帧有效（现为下板底盘角速度遥测） */
+    BIG_YAW_MOTOR_ONLINE = 1U << 1,   /* 历史：下板大Yaw电机在线；电机迁上板后可不再置位 */
     BIG_YAW_READY = 1U << 2,
     BIG_YAW_RATE_VALID = 1U << 3,
     BIG_YAW_RATE_DEGRADED = 1U << 4,

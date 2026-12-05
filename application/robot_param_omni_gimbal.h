@@ -338,10 +338,10 @@
  * 符号：yaw 左+；pitch 下+上-；pitch 角/速/加同号映射，禁止只反位置环。
  * 咔哒/冲击：ka/kv 全 0 作基线；无咔哒再开小 kv，最后才开 ka。
  * 2026-12-01：对比跟随，前馈暂回 0。 */
-#define DOUBLE_YAW_VISION_YAW_VEL_FF_KV (0.75f)
-#define DOUBLE_YAW_VISION_PITCH_VEL_FF_KV (0.70f)
-#define DOUBLE_YAW_VISION_YAW_ACC_FF_KA (0.0f)
-#define DOUBLE_YAW_VISION_PITCH_ACC_FF_KA (0.0f)
+#define DOUBLE_YAW_VISION_YAW_VEL_FF_KV (1.0f)
+#define DOUBLE_YAW_VISION_PITCH_VEL_FF_KV (1.0f)
+#define DOUBLE_YAW_VISION_YAW_ACC_FF_KA (5.0f)
+#define DOUBLE_YAW_VISION_PITCH_ACC_FF_KA (0.022f)
 #define DOUBLE_YAW_GYRO_VARIANCE 0.00001f
 #define DOUBLE_YAW_BIAS_VARIANCE 0.000001f
 #define DOUBLE_YAW_ENCODER_VARIANCE 0.000004f
