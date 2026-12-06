@@ -25,6 +25,7 @@ static float mock_dm_vel = 0.0f;
 static float mock_chassis_rate = 0.0f;
 static uint8_t mock_feedback_flags = BIG_YAW_RATE_VALID;
 static uint8_t mock_feedback_seq = 0U;
+static uint8_t mock_status_flags = 0U;
 static bool mock_peer_online = true;
 static float last_dm_vel_cmd = 0.0f;
 static int dm_speed_tx_count = 0;
@@ -109,6 +110,7 @@ void LingzuPitchStep(bool en, bool ok, int16_t ch) { (void)en; (void)ok; (void)c
 bool BoardLinkGetStatus(BoardControlStatus_t *out)
 {
     memset(out, 0, sizeof(*out));
+    out->flags = mock_status_flags;
     return mock_peer_online;
 }
 bool BoardLinkGetBigYawFeedback(BigYawFeedback_t *out)
@@ -295,8 +297,29 @@ static void TestUpperLocalHomeAndDebounce(void)
     assert(!big_yaw.debug.motor_online);
     assert(!double_yaw.active);
     assert(big_yaw.motor.set.vel == 0.0f);
+    /* 裁判系统在线但云台 24V 被切断（阵亡）：立刻失活并清零所有积分与斜坡 */
+    mock_dm_offline = false;
+    sim_tick += 10U;
+    GimbalObserver(); GimbalReference(); GimbalConsole();
+    assert(double_yaw.active);
+    double_yaw.speed_pid.Iout = 500.0f;
+    big_yaw.ctrl.last_rate_cmd_rad_s = 2.0f;
+    mock_status_flags = BOARD_REFEREE_ONLINE; /* 缺 BOARD_GIMBAL_POWER_ALLOWED */
+    sim_tick += 10U;
+    GimbalObserver(); GimbalReference(); GimbalConsole();
+    assert(!double_yaw.active);
+    assert(double_yaw.speed_pid.Iout == 0.0f);
+    assert(big_yaw.ctrl.last_rate_cmd_rad_s == 0.0f);
+    assert(big_yaw.motor.set.vel == 0.0f);
+
+    /* 复活恢复云台 24V 供电：重新激活并正常恢复控制 */
+    mock_status_flags = BOARD_REFEREE_ONLINE | BOARD_GIMBAL_POWER_ALLOWED;
+    sim_tick += 10U;
+    GimbalObserver(); GimbalReference(); GimbalConsole();
+    assert(double_yaw.active);
+    mock_status_flags = 0U;
     (void)last_dm_vel_cmd;
-    puts("PASS upper-board CAN2 big yaw homing, debounce and fail-safe");
+    puts("PASS upper-board CAN2 big yaw homing, debounce, referee power-off reset and fail-safe");
 }
 
 static void TestChassisImuAccelFeedforward(void)
