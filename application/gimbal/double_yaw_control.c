@@ -1256,6 +1256,9 @@ static void UpdatePitchHome(void)
     if (!LingzuPitchMitReady()) {
         double_yaw.pitch_home_ready = false;
         double_yaw.pitch_home_settled_ms = double_yaw.now;
+        WorldPitchReset(&double_yaw.world_pitch);
+        memset(&double_yaw.world_pitch_output, 0, sizeof(double_yaw.world_pitch_output));
+        double_yaw.manual_pitch_imu_ref_valid = false;
         return;
     }
     if (double_yaw.pitch_home_ready) return;
@@ -1676,11 +1679,18 @@ void GimbalReference(void)
     DIAG_NAV_FAULT(NavFaultMask(), double_yaw.spin_wz_output_rad_s);
     UpdateRemoteNavigation();
     if (RcInputEnabled()) UpdateManualPitchTarget();
+    /* 裁判系统在线且云台 24V 供电被切断（如阵亡）时主动清零全部控制积分与斜坡；
+     * 无裁判系统（BOARD_REFEREE_ONLINE==0）时放行，不影响实验室调试。 */
+    const bool gimbal_power_ok =
+        !double_yaw.status.seen ||
+        !(double_yaw.status.flags & BOARD_REFEREE_ONLINE) ||
+        (double_yaw.status.flags & BOARD_GIMBAL_POWER_ALLOWED);
     double_yaw.active =
         (!VISION_REMOTE_INTERLOCK_ENABLE || double_yaw.rc_online) &&
         !double_yaw.motor.offline &&
         big_yaw.debug.ready &&
         double_yaw.timing_ok &&
+        gimbal_power_ok &&
         (!DOUBLE_YAW_REQUIRE_PEER || board_ok) &&
         (double_yaw.navigation.mode != BOARD_MODE_SPIN ||
          (double_yaw.feedback.seen &&
