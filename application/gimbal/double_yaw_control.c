@@ -195,10 +195,12 @@ typedef struct {
     bool encoder_seen;
     float previous_motor_position;
     uint32_t last_state_command_ms;
+    uint32_t last_fault_clear_ms;
     uint32_t home_started_ms;
     uint32_t home_settled_ms;
     uint32_t last_raw_online_ms;
     bool ever_online;
+    bool prev_motor_online;
 } BigYawLocal_t;
 
 static DoubleYawControl_t double_yaw;
@@ -368,7 +370,11 @@ static float BigYawStepControl(BigYawControllerState_t *state,
     const float target_rate = Clamp(
         raw_rate, -BIG_YAW_SPEED_MAX_RAD_S, BIG_YAW_SPEED_MAX_RAD_S);
 
-    const float max_dv = BIG_YAW_ACCEL_MAX_RAD_S2 * dt_s;
+    const bool is_braking =
+        (state->last_rate_cmd_rad_s > 0.0f && target_rate < state->last_rate_cmd_rad_s) ||
+        (state->last_rate_cmd_rad_s < 0.0f && target_rate > state->last_rate_cmd_rad_s);
+    const float slew_limit = is_braking ? BIG_YAW_DECEL_MAX_RAD_S2 : BIG_YAW_ACCEL_MAX_RAD_S2;
+    const float max_dv = slew_limit * dt_s;
     const float dv = Clamp(target_rate - state->last_rate_cmd_rad_s, -max_dv, max_dv);
     const float out_rate = Clamp(
         state->last_rate_cmd_rad_s + dv, -BIG_YAW_SPEED_MAX_RAD_S, BIG_YAW_SPEED_MAX_RAD_S);
@@ -408,6 +414,7 @@ static void BigYawLocalInit(uint32_t now)
     big_yaw.debug.tx_ok = true;
     big_yaw.debug.home_state = BIG_YAW_HOME_WAIT;
     big_yaw.last_state_command_ms = now - BIG_YAW_STATE_COMMAND_PERIOD_MS;
+    big_yaw.last_fault_clear_ms = now - BIG_YAW_FAULT_CLEAR_PERIOD_MS;
     big_yaw.home_started_ms = now;
     big_yaw.home_settled_ms = now;
 }
@@ -432,6 +439,15 @@ static void BigYawLocalObserve(uint32_t now)
         (big_yaw.ever_online && isfinite(big_yaw.motor.fdb.pos) &&
          isfinite(big_yaw.motor.fdb.vel) &&
          (uint32_t)(now - big_yaw.last_raw_online_ms) < BIG_YAW_ONLINE_DEBOUNCE_MS);
+    if (big_yaw.prev_motor_online && !big_yaw.debug.motor_online) {
+        big_yaw.debug.offline_count++;
+    }
+    big_yaw.prev_motor_online = big_yaw.debug.motor_online;
+    if (big_yaw.debug.motor_online &&
+        big_yaw.motor.fdb.state != DM_STATE_ENABLE &&
+        big_yaw.motor.fdb.state != DM_STATE_DISABLE) {
+        big_yaw.debug.last_fault_state = big_yaw.motor.fdb.state;
+    }
 
     if (big_yaw.debug.motor_online) {
         if (!big_yaw.encoder_seen) {
@@ -449,7 +465,11 @@ static void BigYawLocalObserve(uint32_t now)
         big_yaw.debug.joint_vel_rad_s = 0.0f;
     }
 
-    big_yaw.debug.relative_angle_rad = WrapAngle(big_yaw.debug.accumulated_angle_rad);
+    /* PMAX = 4π（量程 8π 为 2π 整数倍），直接对当前绝对位置取 WrapAngle，多圈与丢包均永久零漂移。 */
+    big_yaw.debug.relative_angle_rad = big_yaw.encoder_seen
+        ? WrapAngle(BIG_YAW_MOTOR_SIGN *
+                    (big_yaw.previous_motor_position - BIG_YAW_MECHANICAL_ZERO_XOUT_RAD))
+        : 0.0f;
     big_yaw.debug.last_update_ms = now;
     big_yaw.debug.timing_ok = double_yaw.timing_ok;
     big_yaw.debug.peer_online = double_yaw.status.seen;
@@ -509,11 +529,21 @@ static void BigYawLocalSendCmd(uint32_t now)
     const bool driver_fault = big_yaw.debug.motor_online &&
         big_yaw.motor.fdb.state != DM_STATE_ENABLE &&
         big_yaw.motor.fdb.state != DM_STATE_DISABLE;
-    const bool allow_driver = big_yaw.debug.configured && !driver_fault &&
-        (!VISION_REMOTE_INTERLOCK_ENABLE || double_yaw.rc_online);
+    const bool comm_loss_fault = big_yaw.debug.motor_online &&
+        big_yaw.motor.fdb.state == DM_STATE_COMMUNICATION_LOSS;
+    const bool rc_allowed = !VISION_REMOTE_INTERLOCK_ENABLE || double_yaw.rc_online;
+    const bool allow_driver = big_yaw.debug.configured && !driver_fault && rc_allowed;
 
     big_yaw.debug.tx_ok = true;
-    if (!allow_driver) {
+    if (comm_loss_fault && big_yaw.debug.configured && rc_allowed) {
+        /* 仅对通讯丢失（0x0D）自动限频清错；过压/过流/过温等硬件保护仍保持失能。 */
+        big_yaw.motor.set.vel = 0.0f;
+        if ((uint32_t)(now - big_yaw.last_fault_clear_ms) >=
+            BIG_YAW_FAULT_CLEAR_PERIOD_MS) {
+            big_yaw.debug.tx_ok = DmClearErrChecked(&big_yaw.motor) == HAL_OK;
+            big_yaw.last_fault_clear_ms = now;
+        }
+    } else if (!allow_driver) {
         big_yaw.motor.set.vel = 0.0f;
         if (big_yaw.debug.motor_online && big_yaw.motor.fdb.state == DM_STATE_ENABLE)
             big_yaw.debug.tx_ok = DmSpeedCtrlChecked(&big_yaw.motor) == HAL_OK;
@@ -538,6 +568,7 @@ static void BigYawLocalSendCmd(uint32_t now)
     }
 
     if (!big_yaw.debug.tx_ok) {
+        big_yaw.debug.tx_fail_count++;
         big_yaw.debug.armed = false;
         BigYawControllerReset(&big_yaw.ctrl);
         if (big_yaw.debug.home_state == BIG_YAW_HOME_CENTER) {
@@ -774,7 +805,9 @@ static void ResetControl(void)
     double_yaw.prev_chassis_rate_seq = 0U;
     double_yaw.chassis_rate_diff_init = false;
     double_yaw.big_yaw_search_hold = false;
-    BigYawControllerReset(&big_yaw.ctrl);
+    if (big_yaw.debug.home_state != BIG_YAW_HOME_CENTER) {
+        BigYawControllerReset(&big_yaw.ctrl);
+    }
     big_yaw.debug.armed = false;
     big_yaw.motor.set.vel = 0.0f;
     double_yaw.output = 0.0f;
@@ -1023,7 +1056,7 @@ static void PublishPcPose(void)
          * here — that sign only remaps MiniPC downlink commands into IMU frame. */
         .pitch = vision_pitch,
         .pitch_vel = double_yaw.world_pose.pitch_rate,
-        .bullet_speed = 20.0f,
+        .bullet_speed = 24.0f,
     };
     memcpy(state.q, quaternion, sizeof(state.q));
     BoardRefereeState_t referee;
@@ -1478,7 +1511,7 @@ static void LogDiag(void)
         (unsigned)(double_yaw.home_state == DOUBLE_YAW_HOME_READY ? 1 : 0));
 
     LOGINFO(
-        "[bigyaw] on=%u st=%u home=%u rdy=%u arm=%u rel=%ld e=%ld p=%ld ff=%ld out=%ld fv=%ld tx=%u",
+        "[bigyaw] on=%u st=%u home=%u rdy=%u arm=%u rel=%ld e=%ld p=%ld ff=%ld out=%ld fv=%ld tx=%u tf=%lu off=%lu fst=0x%X",
         (unsigned)big_yaw.debug.motor_online,
         (unsigned)big_yaw.debug.driver_state,
         (unsigned)big_yaw.debug.home_state,
@@ -1490,7 +1523,10 @@ static void LogDiag(void)
         DIAG_MRAD(big_yaw.debug.ff_term_rad_s),
         DIAG_MRAD(big_yaw.debug.joint_rate_target_rad_s),
         DIAG_MRAD(big_yaw.debug.joint_vel_rad_s),
-        (unsigned)big_yaw.debug.tx_ok);
+        (unsigned)big_yaw.debug.tx_ok,
+        (unsigned long)big_yaw.debug.tx_fail_count,
+        (unsigned long)big_yaw.debug.offline_count,
+        (unsigned)big_yaw.debug.last_fault_state);
 
     /* Pitch RC 位置闭环诊断：stick/tgt/meas 同号且中位能稳住 → 关节/MIT OK；
      * 若 tgt 固定仍慢抬头 → 非 IMU，查关节方向/重力/MIT；imu 仅作对照。 */
@@ -1803,13 +1839,27 @@ void GimbalReference(void)
 void GimbalConsole(void)
 {
     if (double_yaw.home_state == DOUBLE_YAW_HOME_CENTER) {
-        /* 回中态：按编码器角成比例给速度目标；清积分，只用比例把轴带回中位。 */
+        /* 回中态：GM6020 motor_speed 为整数 RPM 量化，用温和比例 + 平滑积分破静摩擦 + 输出斜率限幅。 */
+        const float dt = fmaxf(double_yaw.dt, 0.001f);
         const float speed_target = Clamp(-DOUBLE_YAW_HOME_KP * double_yaw.encoder_angle,
             -DOUBLE_YAW_HOME_MAX_RATE, DOUBLE_YAW_HOME_MAX_RATE);
-        double_yaw.speed_pid.Iout = 0.0f;
-        double_yaw.output = PID_calc(
-            &double_yaw.speed_pid, double_yaw.motor_speed, speed_target);
-        double_yaw.speed_pid.Iout = 0.0f;
+        const float speed_err = speed_target - double_yaw.motor_speed;
+        /* 已进容差内或目标速度换向（过零）时清积分，避免越过中位反冲。 */
+        if (fabsf(double_yaw.encoder_angle) <= DOUBLE_YAW_HOME_TOLERANCE_RAD ||
+            double_yaw.speed_pid.Iout * speed_target < 0.0f) {
+            double_yaw.speed_pid.Iout = 0.0f;
+        } else {
+            double_yaw.speed_pid.Iout = Clamp(
+                double_yaw.speed_pid.Iout + DOUBLE_YAW_HOME_SPEED_KI_S * speed_err * dt,
+                -DOUBLE_YAW_HOME_SPEED_IOUT_MAX, DOUBLE_YAW_HOME_SPEED_IOUT_MAX);
+        }
+        const float raw_out = Clamp(
+            DOUBLE_YAW_HOME_SPEED_KP * speed_err + double_yaw.speed_pid.Iout,
+            -DOUBLE_YAW_VOLTAGE_MAX, DOUBLE_YAW_VOLTAGE_MAX);
+        const float max_dv = DOUBLE_YAW_HOME_OUTPUT_SLEW * dt;
+        double_yaw.output += Clamp(raw_out - double_yaw.output, -max_dv, max_dv);
+        double_yaw.output = Clamp(
+            double_yaw.output, -DOUBLE_YAW_VOLTAGE_MAX, DOUBLE_YAW_VOLTAGE_MAX);
     }
 #if PC_LINK_ENABLE
     else if (double_yaw.active && double_yaw.world_selected) {
@@ -1872,16 +1922,27 @@ void GimbalConsole(void)
     big_yaw.motor.set.vel = 0.0f;
     if (big_yaw.debug.home_state == BIG_YAW_HOME_CENTER) {
         big_yaw.debug.armed = false;
-        BigYawControllerReset(&big_yaw.ctrl);
-        if (fabsf(big_yaw.debug.relative_angle_rad) > BIG_YAW_HOME_TOLERANCE_RAD) {
-            const float home_rate = Clamp(
-                -BIG_YAW_HOME_KP * big_yaw.debug.relative_angle_rad,
-                -BIG_YAW_HOME_MAX_RATE_RAD_S, BIG_YAW_HOME_MAX_RATE_RAD_S);
-            big_yaw.debug.joint_rate_target_rad_s = home_rate;
-            big_yaw.motor.set.vel = BIG_YAW_MOTOR_SIGN * home_rate;
-        } else {
-            big_yaw.debug.joint_rate_target_rad_s = 0.0f;
-        }
+        /* 回零采用连续软死区 + 加速度斜坡，消除 3° 边界 0↔0.21 rad/s 硬台阶震荡。 */
+        const float eff_err = BigYawApplySoftDeadband(
+            -big_yaw.debug.relative_angle_rad, BIG_YAW_HOME_TOLERANCE_RAD);
+        const float target_rate = Clamp(
+            BIG_YAW_HOME_KP * eff_err,
+            -BIG_YAW_HOME_MAX_RATE_RAD_S, BIG_YAW_HOME_MAX_RATE_RAD_S);
+        const bool is_braking =
+            (big_yaw.ctrl.last_rate_cmd_rad_s > 0.0f &&
+             target_rate < big_yaw.ctrl.last_rate_cmd_rad_s) ||
+            (big_yaw.ctrl.last_rate_cmd_rad_s < 0.0f &&
+             target_rate > big_yaw.ctrl.last_rate_cmd_rad_s);
+        const float slew = is_braking ? BIG_YAW_DECEL_MAX_RAD_S2 : BIG_YAW_ACCEL_MAX_RAD_S2;
+        const float max_dv = slew * fmaxf(double_yaw.dt, 0.001f);
+        const float home_rate = Clamp(
+            big_yaw.ctrl.last_rate_cmd_rad_s +
+                Clamp(target_rate - big_yaw.ctrl.last_rate_cmd_rad_s, -max_dv, max_dv),
+            -BIG_YAW_HOME_MAX_RATE_RAD_S, BIG_YAW_HOME_MAX_RATE_RAD_S);
+        big_yaw.ctrl.last_rate_cmd_rad_s = home_rate;
+        big_yaw.ctrl.ff_lpf_rad_s = 0.0f;
+        big_yaw.debug.joint_rate_target_rad_s = home_rate;
+        big_yaw.motor.set.vel = BIG_YAW_MOTOR_SIGN * home_rate;
     } else if (double_yaw.active && double_yaw.command_valid && big_yaw.debug.ready) {
         big_yaw.debug.armed = true;
         const bool is_search = double_yaw.big_yaw_search_hold;

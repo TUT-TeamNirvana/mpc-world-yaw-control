@@ -44,7 +44,8 @@ static CanCtrlData_s CAN_CTRL_DATA = {
 * @details    	通过CAN总线向特定电机发送清除错误的命令。
 ************************************************************************
 **/
-static void ClearErr(hcan_t * hcan, uint16_t motor_id, uint16_t mode_id)
+static HAL_StatusTypeDef ClearErr(
+    hcan_t * hcan, uint16_t motor_id, uint16_t mode_id)
 {
     CAN_CTRL_DATA.hcan = hcan;
 
@@ -59,7 +60,7 @@ static void ClearErr(hcan_t * hcan, uint16_t motor_id, uint16_t mode_id)
     CAN_CTRL_DATA.tx_data[6] = 0xFF;
     CAN_CTRL_DATA.tx_data[7] = 0xFB;
 
-    CAN_SendTxMessage(&CAN_CTRL_DATA);
+    return CAN_SendTxMessage(&CAN_CTRL_DATA);
 }
 
 /**
@@ -324,6 +325,14 @@ HAL_StatusTypeDef DmDisableChecked(Motor_s *motor)
     hcan_t *hcan = GetHcanPoint(motor);
     if (hcan == NULL) return HAL_ERROR;
     return DisableMotorMode(hcan, motor->id, motor->mode);
+}
+
+HAL_StatusTypeDef DmClearErrChecked(Motor_s *motor)
+{
+    if (motor == NULL) return HAL_ERROR;
+    hcan_t *hcan = GetHcanPoint(motor);
+    if (hcan == NULL) return HAL_ERROR;
+    return ClearErr(hcan, motor->id, motor->mode);
 }
 
 /**

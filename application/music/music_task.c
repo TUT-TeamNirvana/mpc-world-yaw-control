@@ -110,6 +110,7 @@ static bool lingzu_offline_pending = false;
 static uint32_t lingzu_offline_since = 0;
 #else
 static bool chassis_motor_offline_last;
+static bool hao_yun_lai_played = false;
 #endif
 // static uint32_t last_task_time = 0;
 // static uint32_t task_duration = 0;
@@ -192,6 +193,7 @@ static void MusicInit(void)
     buzzer_off();
 #else
     music_step = STEP_INIT;
+    hao_yun_lai_played = false;
 #endif
 
     // clang-format off
@@ -294,8 +296,12 @@ static void MusicPlay(void)
 #if ROBOT_BOARD_ROLE == BOARD_ROLE_GIMBAL
                 buzzer_off();
 #else
-                if ((!ENABLE_CHECK_REFEREE_OFFLINE) || (!GetRefereeOffline())) {
-                    PlayMusic(&MUSICS[hao_yun_lai], 0.1f);
+                if (!hao_yun_lai_played &&
+                    ((!ENABLE_CHECK_REFEREE_OFFLINE) || (!GetRefereeOffline()))) {
+                    if (PlayMusic(&MUSICS[hao_yun_lai], 0.1f)) {
+                        hao_yun_lai_played = true;
+                        buzzer_off();
+                    }
                 } else {
                     buzzer_off();
                 }

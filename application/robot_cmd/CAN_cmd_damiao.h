@@ -31,6 +31,7 @@ extern void DmEnable(Motor_s * motor);
 extern void DmDisable(Motor_s * motor);
 HAL_StatusTypeDef DmEnableChecked(Motor_s *motor);
 HAL_StatusTypeDef DmDisableChecked(Motor_s *motor);
+HAL_StatusTypeDef DmClearErrChecked(Motor_s *motor);
 extern void DmSavePosZero(Motor_s * motor);
 
 extern void DmMitStop(Motor_s * motor);

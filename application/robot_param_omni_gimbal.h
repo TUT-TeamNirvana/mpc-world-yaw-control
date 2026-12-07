@@ -314,6 +314,12 @@
 #define DOUBLE_YAW_VOLTAGE_MAX 26000.0f// 输出电流/电压限幅
 //回零标定
 #define DOUBLE_YAW_SPEED_IOUT_MAX 2200.0f
+/* 回零态反馈为 GM6020 整数 RPM（最小步进 ~0.105 rad/s），用较低比例与电压斜率避免高频滋滋震荡；
+ * 配合温和时间积分克服静摩擦，确保小角度偏置也能稳稳拉进 ±3° 完成回零。 */
+#define DOUBLE_YAW_HOME_SPEED_KP 1200.0f
+#define DOUBLE_YAW_HOME_SPEED_KI_S 15000.0f
+#define DOUBLE_YAW_HOME_SPEED_IOUT_MAX 4500.0f
+#define DOUBLE_YAW_HOME_OUTPUT_SLEW 60000.0f
 #define DOUBLE_YAW_HOME_MAX_RATE 1.95f
 #define DOUBLE_YAW_HOME_KP 6.0f
 #define DOUBLE_YAW_HOME_TOLERANCE_RAD 0.052359878f
@@ -396,9 +402,8 @@
 #define TRIGGER_MOTOR_CAN 1
 #define FRIC_MOTOR_R_CAN 1
 #define FRIC_MOTOR_L_CAN 1
-/* Pitch EL05 Ext 与 0x200 射击帧共享 CAN1 三邮箱；
- * 小 Yaw/Pitch 保持 2ms(500Hz)，发射任务降到 10ms(100Hz) 以大幅降低 CAN1 发送邮箱竞争。 */
-#define SHOOT_CONTROL_TIME 10
+/* 还原北极熊原始发射控制周期 1ms(1000Hz)，与原始摩擦轮/拨弹 PID 整定频率一致。 */
+#define SHOOT_CONTROL_TIME 1
 
 //电机std_id
 #define STD_ID 0x200
@@ -443,7 +448,7 @@
 #define TRIGGER_SPEED_PID_KI (0.3f)
 #define TRIGGER_SPEED_PID_KD (0.5f)
 
-#define TRIGGER_SPEED_PID_MAX_OUT (9000.0f)
+#define TRIGGER_SPEED_PID_MAX_OUT (10000.0f)
 #define TRIGGER_SPEED_PID_MAX_IOUT (1000.0f)
 
 //拨弹轮电机PID角度环

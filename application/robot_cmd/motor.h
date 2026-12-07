@@ -146,8 +146,9 @@ typedef struct
 #define DM_STATE_COMMUNICATION_LOSS     0x0D
 #define DM_STATE_OVERLOAD               0x0E
 
-#define DM_P_MIN   -12.5f
-#define DM_P_MAX    12.5f
+/* 与 DM-J4310 上位机 PMAX = 12.56637 (4π) 严格对齐：8π 为 2π 的整数倍，多圈回绕永久零漂移。 */
+#define DM_P_MIN   (-12.5663706f)
+#define DM_P_MAX   (12.5663706f)
 #define DM_V_MIN   -30.0f
 #define DM_V_MAX    30.0f
 #define DM_KP_MIN   0.0f

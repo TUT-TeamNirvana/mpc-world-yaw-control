@@ -76,11 +76,11 @@ void PcUsbInit(void)
     __set_PRIMASK(mask);
 }
 
-/* 暂时关闭 mode=3（全向搜寻）接收：仅 0/1/2 视为有效指令。
- * mode=3 帧仍计入在线与超时，但 command_valid=false，云台按“无视觉指令”处理。 */
+/* 放行 mode=1（瞄准）、mode=2（瞄准并发弹）与 mode=3（全向搜寻）作为有效视觉指令。 */
 static bool PcUsbCommandAccepted(uint8_t mode)
 {
-    return mode == SP_VISION_AIM || mode == SP_VISION_AIM_FIRE;
+    return mode == SP_VISION_AIM || mode == SP_VISION_AIM_FIRE ||
+           mode == SP_VISION_SEARCH;
 }
 
 void PcUsbRead(PcUsbSnapshot *out)

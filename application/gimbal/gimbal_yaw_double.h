@@ -35,20 +35,20 @@
 #define BIG_YAW_REDUCTION_RATIO 10.0f
 #define BIG_YAW_DRIVER_VMAX_RAD_S 30.0f
 #define BIG_YAW_DIRECTION 1
-#define BIG_YAW_MECHANICAL_ZERO_XOUT_RAD (-0.0859029293f)
+#define BIG_YAW_MECHANICAL_ZERO_XOUT_RAD (0.1142520905f)
 
 /* 上板直控 CAN2 大 Yaw（DM-J4310 速度模式）：
  * - 追随模式直接以小 Yaw 编码器角为误差，经单处连续软死区后做比例控制；
  * - 去掉 10ms 离散伪微分(-Kd*v)与死区反向急刹，靠驱动器内部速度环提供阻尼；
  * - 对前馈做一阶低通、对最终速度指令做加速度限幅，适配大 Yaw 载弹大惯量。 */
-#define BIG_YAW_ANGLE_KP 2.0f
-/* Mode 3 全向搜寻专用比例增益（仍受加速度与速度上限保护），缩短大角度转头收尾时间。 */
-#define BIG_YAW_SEARCH_KP 3.5f
+#define BIG_YAW_ANGLE_KP 1.6f
+/* Mode 3 全向搜寻专用比例增益（仍受加速度与速度上限保护），兼顾大角度转头干脆收尾与零过冲。 */
+#define BIG_YAW_SEARCH_KP 3.0f
 #define BIG_YAW_SEARCH_SETTLE_RAD 0.13962634f    /* 8°：未到位前禁止 30fps 延迟帧重锁 */
 #define BIG_YAW_SEARCH_RETARGET_RAD 0.52359878f  /* 30°：新世界目标跳变超过此值允许立即换目标 */
 #define BIG_YAW_SPEED_MAX_RAD_S 15.0f
-/* 速度前馈增益（1.0 = 100% 速度前馈）。 */
-#define BIG_YAW_RATE_FF_KV 1.0f
+/* 速度前馈增益（0.75：为载弹大惯量速度环滞后留出阻尼余量，减轻急停过冲）。 */
+#define BIG_YAW_RATE_FF_KV 0.75f
 /* 手动/视觉前馈限幅，与大 Yaw 输出上限 BIG_YAW_SPEED_MAX_RAD_S 解耦。 */
 #define BIG_YAW_RATE_FF_MAX_RAD_S 12.0f
 /* 小陀螺底盘反向补偿上限（rad/s）。 */
@@ -57,10 +57,12 @@
 /* 连续软死区（8°）：|e|<=d 时有效误差为 0，超过 d 后从 0 平滑线性增长，无边界阶跃，
  * 让小 Yaw（±70°行程）充分吸收对方小陀螺切板等高频微摆，防止大 Yaw 频繁抖动。 */
 #define BIG_YAW_SOFT_DEADBAND_RAD 0.13962634f
-/* 大 Yaw 加速度限幅（rad/s^2）：适配弹丸存放在大 Yaw 上的大惯量，同时覆盖小陀螺 3.6 rad/s^2 斜坡。 */
-#define BIG_YAW_ACCEL_MAX_RAD_S2 15.0f
-/* 手动/视觉速度前馈一阶低通时间常数（s），抑制松杆时前馈断崖归零冲击。 */
-#define BIG_YAW_FF_LPF_TAU_S 0.04f
+/* 大 Yaw 起步加速限幅（rad/s^2）：适配弹丸存放在大 Yaw 上的大惯量，同时覆盖小陀螺 3.6 rad/s^2 斜坡。 */
+#define BIG_YAW_ACCEL_MAX_RAD_S2 12.0f
+/* 大 Yaw 减速/反向刹车限幅（rad/s^2）：温和收尾兼顾干脆响应与不拍出机械回弹震荡。 */
+#define BIG_YAW_DECEL_MAX_RAD_S2 18.0f
+/* 手动/视觉速度前馈一阶低通时间常数（s），兼顾抑制松杆冲击与抑制切向抖动。 */
+#define BIG_YAW_FF_LPF_TAU_S 0.035f
 /* 底盘实测 IMU 角加速度超前补偿（方案 2）：v_comp = -wz_imu - K_lead * alpha_imu_lpf，
  * 配合下板 2ms(500Hz) 上报，兼顾主动小陀螺变速与被动受撞击角加速度补偿。 */
 #define BIG_YAW_CHASSIS_ACCEL_LEAD_S 0.04f
@@ -69,6 +71,8 @@
 #define BIG_YAW_MOTOR_SIGN (CHASSIS_GIMBAL_YAW_SIGN * BIG_YAW_DIRECTION)
 _Static_assert(BIG_YAW_SOFT_DEADBAND_RAD >= 0.0f, "soft deadband must be non-negative");
 _Static_assert(BIG_YAW_ACCEL_MAX_RAD_S2 > 0.0f, "accel limit must be positive");
+_Static_assert(BIG_YAW_DECEL_MAX_RAD_S2 >= BIG_YAW_ACCEL_MAX_RAD_S2,
+               "decel limit must be at least accel limit");
 _Static_assert(BIG_YAW_FF_LPF_TAU_S >= 0.0f, "ff lpf tau must be non-negative");
 _Static_assert(BIG_YAW_CHASSIS_ACCEL_LEAD_S >= 0.0f, "chassis accel lead must be non-negative");
 
@@ -79,6 +83,8 @@ _Static_assert(BIG_YAW_CHASSIS_ACCEL_LEAD_S >= 0.0f, "chassis accel lead must be
 #define BIG_YAW_HOME_SETTLE_MS 50U
 #define BIG_YAW_HOME_TIMEOUT_MS 10000U
 #define BIG_YAW_STATE_COMMAND_PERIOD_MS 100U
+/* DM4310 通讯丢失（0x0D）等可恢复故障自动清错最小间隔（ms）。 */
+#define BIG_YAW_FAULT_CLEAR_PERIOD_MS 200U
 
 typedef enum {
     BIG_YAW_HOME_WAIT = 0,
@@ -104,7 +110,10 @@ typedef struct {
     float joint_rate_target_rad_s; /* 限幅后输出 → 驱动器速度指令 */
     float motor_rate_target_rad_s;
     uint32_t last_update_ms;
+    uint32_t tx_fail_count;
+    uint32_t offline_count;
     uint8_t driver_state;
+    uint8_t last_fault_state;
     uint8_t home_state;
     uint8_t home_fault; /* 1: 回零超时，3: 回零期间 CAN 发送失败。 */
     bool initialized;

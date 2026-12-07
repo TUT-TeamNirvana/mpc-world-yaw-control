@@ -17,15 +17,21 @@
 #include "double_yaw_control.h"
 #endif
 #include "user_lib.h"
+#ifndef SHOOT_DIAG_LOG
+#define SHOOT_DIAG_LOG 1
+#endif
+#if SHOOT_DIAG_LOG
+#include "bsp_log.h"
+#endif
 
 #define SHOOT_SINGLE_HOLD_TIME_MS 180U
 
-/* M2006 + C610 退弹保护：速度环限幅 9000，反馈转矩电流 |curr|>8800 持续确认后反转退 1 格。 */
+/* M2006 + C610 退弹保护：速度环限幅 10000，反馈转矩电流 |curr|>9600 且编码器堵转停滞持续确认后反转退 1 格。 */
 #define SHOOT_JAM_MIN_TARGET_SPEED     (500.0f * 2.0f * SHOOT_PI / 60.0f)
 #define SHOOT_JAM_LOW_SPEED            (120.0f * 2.0f * SHOOT_PI / 60.0f)
-#define SHOOT_JAM_LOAD_RAW             8800.0f
-#define SHOOT_JAM_START_GRACE_MS       60U
-#define SHOOT_JAM_CONFIRM_MS           60U
+#define SHOOT_JAM_LOAD_RAW             9600.0f
+#define SHOOT_JAM_START_GRACE_MS       120U
+#define SHOOT_JAM_CONFIRM_MS           180U
 #define SHOOT_JAM_MAX_MOTION_RAD       \
     (512.0f * 2.0f * SHOOT_PI / (8192.0f * TRIGGER_MOTOR_REDUCTION_RATIO))
 #define SHOOT_JAM_BACKOFF_ANGLE_RAD    (2.0f * SHOOT_PI / (fp32)BULLET_NUM)
@@ -506,10 +512,9 @@ void ShootHandleException(void)
             if (delta > SHOOT.runtime.block_max_delta)
                 SHOOT.runtime.block_max_delta = delta;
 
-            if (!m2006_over_current
-                && SHOOT.runtime.block_max_delta - SHOOT.runtime.block_min_delta
-                       > SHOOT_JAM_MAX_MOTION_RAD) {
-                /* 非过流判定时，编码器仍在移动则重新开始连续堵转确认。 */
+            if (SHOOT.runtime.block_max_delta - SHOOT.runtime.block_min_delta
+                    > SHOOT_JAM_MAX_MOTION_RAD) {
+                /* 编码器仍在正常移动推进，则重置连续堵转确认计时，避免高负载正常推弹误判。 */
                 SHOOT.runtime.block_started_ms = now;
                 SHOOT.runtime.block_origin_angle = SHOOT.feedback.trigger_angle;
                 SHOOT.runtime.block_min_delta = 0.0f;
@@ -675,6 +680,28 @@ void ShootConsole(void)
 
 void ShootSendCmd(void)
 {
+#if SHOOT_DIAG_LOG
+    {
+        static uint32_t last_log_ms;
+        const uint32_t now = HAL_GetTick();
+        if ((uint32_t)(now - last_log_ms) >= 1000U) {
+            last_log_ms = now;
+            LOGINFO("[shoot] en=%u arm=%u spd=%u ref=%ld/%ld fdb=%ld/%ld cur=%d/%d trig=%ld/%d jam=%u",
+                    (unsigned)SHOOT.runtime.enabled,
+                    (unsigned)SHOOT.runtime.armed,
+                    (unsigned)SHOOT.runtime.fric_at_speed,
+                    (long)SHOOT.reference.fric_speed_right,
+                    (long)SHOOT.reference.fric_speed_left,
+                    (long)SHOOT.feedback.fric_speed_right,
+                    (long)SHOOT.feedback.fric_speed_left,
+                    (int)SHOOT.output.fric_current_right,
+                    (int)SHOOT.output.fric_current_left,
+                    (long)SHOOT.feedback.trigger_speed,
+                    (int)SHOOT.output.trigger_current,
+                    (unsigned)SHOOT.runtime.jam_state);
+        }
+    }
+#endif
     if (TRIGGER_MOTOR_TYPE == DJI_M2006) {
         /* 0x200 的四个槽位依次对应 ID1、ID2、ID3、ID4。 */
         CanCmdDjiMotor(1, 0x200,

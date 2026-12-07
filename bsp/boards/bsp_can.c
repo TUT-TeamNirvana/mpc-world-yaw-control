@@ -2,10 +2,10 @@
 #include <stddef.h>
 
 #define CAN_TX_HARD_ABORT_MS 20U
-/* Soft reclaim for CAN1: Pitch/DJI share three mailboxes. A 1 kHz shoot
- * stream plus AutoRetransmission can hold all boxes for tens of ms; reclaim
- * sooner so EL05 motion frames are not starved into FEEDBACK_TIMEOUT. */
-#define CAN1_TX_SOFT_ABORT_MS 5U
+/* Soft reclaim for CAN1/CAN2: shared mailboxes with AutoRetransmission can hold
+ * all boxes during bus contention or slip-ring glitches; reclaim at 5 ms so
+ * Pitch/DM4310 control frames are not starved into timeout. */
+#define CAN_TX_SOFT_ABORT_MS 5U
 
 static uint32_t can1_queued_ms[3];
 static uint32_t can2_queued_ms[3];
@@ -81,23 +81,21 @@ HAL_StatusTypeDef CAN_SendTxMessage(CanCtrlData_s *data)
     if (data == NULL || (data->hcan != &hcan1 && data->hcan != &hcan2)) return HAL_ERROR;
     uint32_t mailbox, mask = __get_PRIMASK();
     __disable_irq();
-    if (data->hcan == &hcan1)
-        (void)AbortStaleMailboxes(&hcan1, can1_queued_ms, CAN1_TX_SOFT_ABORT_MS, &can1_tx_expired);
+    uint32_t *const queued_ms = (data->hcan == &hcan1) ? can1_queued_ms : can2_queued_ms;
+    volatile uint32_t *const expired =
+        (data->hcan == &hcan1) ? &can1_tx_expired : &can2_tx_expired;
+    (void)AbortStaleMailboxes(data->hcan, queued_ms, CAN_TX_SOFT_ABORT_MS, expired);
     HAL_StatusTypeDef result = HAL_CAN_GetTxMailboxesFreeLevel(data->hcan) == 0 ? HAL_BUSY :
         HAL_CAN_AddTxMessage(data->hcan, &data->tx_header, data->tx_data, &mailbox);
-    /* One soft reclaim + retry: prefer a fresh Pitch/GM6020 frame over a
-     * mailbox stuck behind AutoRetransmission of an older DJI command. */
-    if (result == HAL_BUSY && data->hcan == &hcan1 &&
-        AbortStaleMailboxes(&hcan1, can1_queued_ms, CAN1_TX_SOFT_ABORT_MS, &can1_tx_expired) > 0U)
+    /* One soft reclaim + retry: prefer a fresh motion frame over a mailbox
+     * stuck behind AutoRetransmission of an older frame. */
+    if (result == HAL_BUSY &&
+        AbortStaleMailboxes(data->hcan, queued_ms, CAN_TX_SOFT_ABORT_MS, expired) > 0U)
         result = HAL_CAN_GetTxMailboxesFreeLevel(data->hcan) == 0 ? HAL_BUSY :
             HAL_CAN_AddTxMessage(data->hcan, &data->tx_header, data->tx_data, &mailbox);
-    if (result == HAL_OK && data->hcan == &hcan1) {
+    if (result == HAL_OK) {
         for (unsigned i = 0U; i < 3U; ++i)
-            if (mailbox == (1U << i)) can1_queued_ms[i] = HAL_GetTick();
-    }
-    if (result == HAL_OK && data->hcan == &hcan2) {
-        for (unsigned i = 0U; i < 3U; ++i)
-            if (mailbox == (1U << i)) can2_queued_ms[i] = HAL_GetTick();
+            if (mailbox == (1U << i)) queued_ms[i] = HAL_GetTick();
     }
     __set_PRIMASK(mask);
     return result;
