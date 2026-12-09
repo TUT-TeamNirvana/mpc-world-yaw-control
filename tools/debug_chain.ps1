@@ -82,7 +82,7 @@ try {
   $hostGcc=Join-Path $build 'w64devkit/bin/gcc.exe'
   if (!(Test-Path $hostGcc)) { throw "Missing host C compiler: $hostGcc" }
   $env:PATH=(Split-Path $hostGcc)+';'+$env:PATH
-  foreach ($suite in @('control','board_link','vision_protocol','vision_scan')) {
+  foreach ($suite in @('control','board_link','vision_protocol','vision_scan','pc')) {
    & (Join-Path $root "tests/$suite/run.ps1") -Compiler $hostGcc
    if ($LASTEXITCODE -ne 0) { throw "Test failed: $suite" }
   }

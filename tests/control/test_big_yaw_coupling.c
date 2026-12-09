@@ -96,6 +96,7 @@ HAL_StatusTypeDef DmSpeedCtrlChecked(Motor_s *motor)
 }
 HAL_StatusTypeDef DmEnableChecked(Motor_s *motor) { (void)motor; return HAL_OK; }
 HAL_StatusTypeDef DmDisableChecked(Motor_s *motor) { (void)motor; return HAL_OK; }
+HAL_StatusTypeDef DmClearErrChecked(Motor_s *motor) { (void)motor; return HAL_OK; }
 void LingzuPitchInit(void) {}
 bool LingzuPitchOnline(void) { return true; }
 bool LingzuPitchMitReady(void) { return true; }
@@ -177,10 +178,10 @@ static void TestAccelSlewAndNanGuard(void)
     }
     assert(prev > 4.0f);
 
-    /* 松杆瞬间前馈断崖跌 0：仍严格受加速度限幅保护，且最终平滑回到 0 */
+    /* 松杆瞬间前馈断崖跌 0：受非对称减速限幅保护（DECEL >= ACCEL），且最终平滑回到 0 */
     for (int i = 0; i < 100; ++i) {
         float v = BigYawStepControl(&st, 0.0f, 0.0f, 0.0f, dt, true, &dbg);
-        assert(fabsf(v - prev) <= BIG_YAW_ACCEL_MAX_RAD_S2 * dt + 1e-4f);
+        assert(fabsf(v - prev) <= BIG_YAW_DECEL_MAX_RAD_S2 * dt + 1e-4f);
         prev = v;
     }
     assert(fabsf(prev) < 0.01f);

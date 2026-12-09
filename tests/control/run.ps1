@@ -93,3 +93,45 @@ $peerGateExe = Join-Path $outputDir 'peer-feedback-gate.exe'
 if ($LASTEXITCODE -ne 0) { throw 'Peer feedback gate compile failed' }
 & $peerGateExe
 if ($LASTEXITCODE -ne 0) { throw 'Peer feedback gate tests failed' }
+$pitchMitExe = Join-Path $outputDir 'pitch-mit-lead.exe'
+& $Compiler -std=c11 -O2 -fwhole-program -ffunction-sections -fdata-sections '-Wl,--gc-sections' `
+    -Wall -Wextra -Werror -DROBOT_BOARD_ROLE=1 -DPC_LINK_ENABLE=0 @includes `
+    (Join-Path $PSScriptRoot 'test_pitch_mit_lead.c') -lm -o $pitchMitExe
+if ($LASTEXITCODE -ne 0) { throw 'Pitch MIT lead harness compile failed' }
+& $pitchMitExe
+if ($LASTEXITCODE -ne 0) { throw 'Pitch MIT lead tests failed' }
+$couplingExe = Join-Path $outputDir 'big-yaw-coupling.exe'
+& $Compiler -std=c11 -O2 -fwhole-program -ffunction-sections -fdata-sections '-Wl,--gc-sections' `
+    -Wall -Wextra -Werror -DROBOT_BOARD_ROLE=1 -DPC_LINK_ENABLE=0 @includes `
+    (Join-Path $PSScriptRoot 'test_big_yaw_coupling.c') -lm -o $couplingExe
+if ($LASTEXITCODE -ne 0) { throw 'Big yaw coupling harness compile failed' }
+& $couplingExe
+if ($LASTEXITCODE -ne 0) { throw 'Big yaw coupling tests failed' }
+$decelExe = Join-Path $outputDir 'big-yaw-decel-fault.exe'
+& $Compiler -std=c11 -O2 -fwhole-program -ffunction-sections -fdata-sections '-Wl,--gc-sections' `
+    -Wall -Wextra -Werror -DROBOT_BOARD_ROLE=1 -DPC_LINK_ENABLE=0 @includes `
+    (Join-Path $PSScriptRoot 'test_big_yaw_decel_and_fault.c') -lm -o $decelExe
+if ($LASTEXITCODE -ne 0) { throw 'Big yaw decel/fault harness compile failed' }
+& $decelExe
+if ($LASTEXITCODE -ne 0) { throw 'Big yaw decel/fault tests failed' }
+$zeroDriftExe = Join-Path $outputDir 'big-yaw-zero-drift.exe'
+& $Compiler -std=c11 -O2 -fwhole-program -ffunction-sections -fdata-sections '-Wl,--gc-sections' `
+    -Wall -Wextra -Werror -DROBOT_BOARD_ROLE=1 -DPC_LINK_ENABLE=0 @includes `
+    (Join-Path $PSScriptRoot 'test_big_yaw_zero_drift.c') -lm -o $zeroDriftExe
+if ($LASTEXITCODE -ne 0) { throw 'Big yaw zero drift harness compile failed' }
+& $zeroDriftExe
+if ($LASTEXITCODE -ne 0) { throw 'Big yaw zero drift tests failed' }
+$stictionExe = Join-Path $outputDir 'small-yaw-home-stiction.exe'
+& $Compiler -std=c11 -O2 -fwhole-program -ffunction-sections -fdata-sections '-Wl,--gc-sections' `
+    -Wall -Wextra -Werror -DROBOT_BOARD_ROLE=1 -DPC_LINK_ENABLE=0 @includes `
+    (Join-Path $PSScriptRoot 'test_small_yaw_home_stiction.c') -lm -o $stictionExe
+if ($LASTEXITCODE -ne 0) { throw 'Small yaw home stiction harness compile failed' }
+& $stictionExe
+if ($LASTEXITCODE -ne 0) { throw 'Small yaw home stiction tests failed' }
+$jamExe = Join-Path $outputDir 'shoot-jam-threshold.exe'
+& $Compiler -std=c11 -O2 -fwhole-program -ffunction-sections -fdata-sections '-Wl,--gc-sections' `
+    -Wall -Wextra -Werror -DROBOT_BOARD_ROLE=1 -DPC_LINK_ENABLE=0 @includes `
+    (Join-Path $PSScriptRoot 'test_shoot_jam_threshold.c') -lm -o $jamExe
+if ($LASTEXITCODE -ne 0) { throw 'Shoot jam threshold harness compile failed' }
+& $jamExe
+if ($LASTEXITCODE -ne 0) { throw 'Shoot jam threshold tests failed' }
