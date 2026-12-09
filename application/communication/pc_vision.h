@@ -9,12 +9,33 @@
 /* 默认不接管USB，也不计算自瞄。没有任何电机/开火执行接口。 */
 #ifndef PC_LINK_ENABLE
 #define PC_LINK_ENABLE 0
+
+/* 文档约定：线上导航为 G 系；上板用底盘对地航向 yaw_B 转到 B 系。
+ * vx_B = cos(yaw_B)*vx_G + sin(yaw_B)*vy_G
+ * vy_B = -sin(yaw_B)*vx_G + cos(yaw_B)*vy_G
+ * wz 绕竖直轴，G/B 同号，不旋转。非法输入时输出清零并返回 false。 */
+bool PcNavGroundToBody(float yaw_body_rad, float vx_g, float vy_g, float wz_g,
+                       float *vx_b, float *vy_b, float *wz_b);
 #endif
 #ifndef PC_AIM_ENABLE
 #define PC_AIM_ENABLE 0
+
+/* 文档约定：线上导航为 G 系；上板用底盘对地航向 yaw_B 转到 B 系。
+ * vx_B = cos(yaw_B)*vx_G + sin(yaw_B)*vy_G
+ * vy_B = -sin(yaw_B)*vx_G + cos(yaw_B)*vy_G
+ * wz 绕竖直轴，G/B 同号，不旋转。非法输入时输出清零并返回 false。 */
+bool PcNavGroundToBody(float yaw_body_rad, float vx_g, float vy_g, float wz_g,
+                       float *vx_b, float *vy_b, float *wz_b);
 #endif
 #if PC_AIM_ENABLE && !PC_LINK_ENABLE
 #error "PC_AIM_ENABLE requires PC_LINK_ENABLE"
+
+/* 文档约定：线上导航为 G 系；上板用底盘对地航向 yaw_B 转到 B 系。
+ * vx_B = cos(yaw_B)*vx_G + sin(yaw_B)*vy_G
+ * vy_B = -sin(yaw_B)*vx_G + cos(yaw_B)*vy_G
+ * wz 绕竖直轴，G/B 同号，不旋转。非法输入时输出清零并返回 false。 */
+bool PcNavGroundToBody(float yaw_body_rad, float vx_g, float vy_g, float wz_g,
+                       float *vx_b, float *vy_b, float *wz_b);
 #endif
 #define PC_TARGET_TIMEOUT_MS 100U
 #define PC_NAV_TIMEOUT_MS 100U
@@ -82,4 +103,11 @@ PcAimConfig PcAimDefaults(void);
 bool PcAimSolve(const PcTarget *target, const PcAimConfig *config,
                 float sample_age_s, PcAimResult *out);
 
+
+/* 文档约定：线上导航为 G 系；上板用底盘对地航向 yaw_B 转到 B 系。
+ * vx_B = cos(yaw_B)*vx_G + sin(yaw_B)*vy_G
+ * vy_B = -sin(yaw_B)*vx_G + cos(yaw_B)*vy_G
+ * wz 绕竖直轴，G/B 同号，不旋转。非法输入时输出清零并返回 false。 */
+bool PcNavGroundToBody(float yaw_body_rad, float vx_g, float vy_g, float wz_g,
+                       float *vx_b, float *vy_b, float *wz_b);
 #endif

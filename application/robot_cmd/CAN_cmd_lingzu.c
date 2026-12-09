@@ -529,10 +529,11 @@ static void RunMotor(const PitchReply *reply, uint32_t now)
         const float desired_joint = pitch_joint_target;
         const float target = pitch_position + motor.direction *
             (desired_joint - joint_position);
-        const float max_step = HOME_MAX_SPEED_RAD_S * (float)elapsed * 0.001f;
+        /* 允许相对实测位置保留 ±0.15 rad 最大超前量，避免 2ms 单步截断导致 MIT 位置环无法克服重力余差/静摩擦。 */
+        const float max_lead = 0.15f;
         motor.set.pos = pitch_position;
         const float delta = target - motor.set.pos;
-        next = motor.set.pos + fmaxf(-max_step, fminf(max_step, delta));
+        next = motor.set.pos + fmaxf(-max_lead, fminf(max_lead, delta));
         float joint_velocity = pitch_joint_velocity;
         const float scale = PitchLimitOutboundScale(joint_position, joint_velocity);
         joint_velocity *= scale;

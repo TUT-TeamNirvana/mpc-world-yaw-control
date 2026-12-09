@@ -43,9 +43,12 @@
  * - 对前馈做一阶低通、对最终速度指令做加速度限幅，适配大 Yaw 载弹大惯量。 */
 #define BIG_YAW_ANGLE_KP 1.6f
 /* Mode 3 全向搜寻专用比例增益（仍受加速度与速度上限保护），兼顾大角度转头干脆收尾与零过冲。 */
-#define BIG_YAW_SEARCH_KP 3.0f
-#define BIG_YAW_SEARCH_SETTLE_RAD 0.13962634f    /* 8°：未到位前禁止 30fps 延迟帧重锁 */
-#define BIG_YAW_SEARCH_RETARGET_RAD 0.52359878f  /* 30°：新世界目标跳变超过此值允许立即换目标 */
+#define BIG_YAW_SEARCH_KP 9.0f
+#define BIG_YAW_SEARCH_SETTLE_RAD 0.13962634f       /* 8°：到位重锁误差门限 */
+#define BIG_YAW_SEARCH_RETARGET_RAD 0.52359878f     /* 30°：保留兼容宏 */
+#define BIG_YAW_SEARCH_BRAKE_ACCEL_RAD_S2 10.0f     /* Mode 3 平方根制动包络减速度（rad/s^2），为 18 rad/s^2 斜坡与满弹滞后留余量 */
+#define BIG_YAW_SEARCH_RELATCH_MAX_RATE_RAD_S 0.5f  /* Mode 3 停稳判据：世界系角速度上限（rad/s） */
+#define BIG_YAW_SEARCH_RELATCH_HOLD_MS 120U         /* Mode 3 停稳后等待 120 ms 再允许重锁，冲刷 30fps+推理延迟旧帧 */
 #define BIG_YAW_SPEED_MAX_RAD_S 15.0f
 /* 速度前馈增益（0.75：为载弹大惯量速度环滞后留出阻尼余量，减轻急停过冲）。 */
 #define BIG_YAW_RATE_FF_KV 0.75f
@@ -54,9 +57,9 @@
 /* 小陀螺底盘反向补偿上限（rad/s）。 */
 #define BIG_YAW_SPIN_RATE_FF_MAX_RAD_S 12.0f
 #define BIG_YAW_FF_WAKE_RATE_RAD_S 0.15f
-/* 连续软死区（8°）：|e|<=d 时有效误差为 0，超过 d 后从 0 平滑线性增长，无边界阶跃，
+/* 连续软死区（12°）：|e|<=d 时有效误差为 0，超过 d 后从 0 平滑线性增长，无边界阶跃，
  * 让小 Yaw（±70°行程）充分吸收对方小陀螺切板等高频微摆，防止大 Yaw 频繁抖动。 */
-#define BIG_YAW_SOFT_DEADBAND_RAD 0.13962634f
+#define BIG_YAW_SOFT_DEADBAND_RAD 0.20943951f
 /* 大 Yaw 起步加速限幅（rad/s^2）：适配弹丸存放在大 Yaw 上的大惯量，同时覆盖小陀螺 3.6 rad/s^2 斜坡。 */
 #define BIG_YAW_ACCEL_MAX_RAD_S2 12.0f
 /* 大 Yaw 减速/反向刹车限幅（rad/s^2）：温和收尾兼顾干脆响应与不拍出机械回弹震荡。 */
@@ -70,6 +73,7 @@
 #define BIG_YAW_CHASSIS_ACCEL_MAX_RAD_S2 15.0f
 #define BIG_YAW_MOTOR_SIGN (CHASSIS_GIMBAL_YAW_SIGN * BIG_YAW_DIRECTION)
 _Static_assert(BIG_YAW_SOFT_DEADBAND_RAD >= 0.0f, "soft deadband must be non-negative");
+_Static_assert(BIG_YAW_SEARCH_BRAKE_ACCEL_RAD_S2 >= 0.0f, "search brake accel must be non-negative");
 _Static_assert(BIG_YAW_ACCEL_MAX_RAD_S2 > 0.0f, "accel limit must be positive");
 _Static_assert(BIG_YAW_DECEL_MAX_RAD_S2 >= BIG_YAW_ACCEL_MAX_RAD_S2,
                "decel limit must be at least accel limit");

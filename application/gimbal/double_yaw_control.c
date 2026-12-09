@@ -180,6 +180,8 @@ typedef struct {
     bool search_latched;
     float search_world_goal;        /* Mode3 锁存的世界目标角（上板世界系，rad） */
     bool search_world_goal_valid;   /* 锁存时 world_pose 有效；无效则退回相对角锁存 */
+    uint32_t search_settled_ms;     /* Mode3 到达目标且世界系降速后的持续稳定起始时间戳 */
+    bool search_settle_timing;
 #endif
 } DoubleYawControl_t;
 
@@ -352,7 +354,12 @@ static float BigYawStepControl(BigYawControllerState_t *state,
         ? BigYawApplySoftDeadband(angle_error_rad, BIG_YAW_SOFT_DEADBAND_RAD)
         : angle_error_rad;
     const float kp = use_deadband ? BIG_YAW_ANGLE_KP : BIG_YAW_SEARCH_KP;
-    const float p_term = kp * eff_err;
+    float p_term = kp * eff_err;
+    if (!use_deadband && BIG_YAW_SEARCH_BRAKE_ACCEL_RAD_S2 > 0.0f) {
+        const float v_brake = sqrtf(
+            2.0f * BIG_YAW_SEARCH_BRAKE_ACCEL_RAD_S2 * fabsf(eff_err));
+        p_term = Clamp(p_term, -v_brake, v_brake);
+    }
 
     const float clamped_small_ff = Clamp(
         small_rate_ff_rad_s, -BIG_YAW_RATE_FF_MAX_RAD_S, BIG_YAW_RATE_FF_MAX_RAD_S);
@@ -793,6 +800,7 @@ static void ResetControl(void)
     double_yaw.world_alignment_valid = false;
     double_yaw.search_latched = false;
     double_yaw.search_world_goal_valid = false;
+    double_yaw.search_settle_timing = false;
 #endif
     double_yaw.active = false;
     double_yaw.was_active = false;
@@ -1040,6 +1048,35 @@ static void UpdateRemoteNavigation(void)
             double_yaw.spin_wz_output_rad_s = double_yaw.navigation.wz_rad_s;
         }
     }
+
+#if PC_LINK_ENABLE
+    /* MiniPC 0xA6 导航：线上 G 系；用大Yaw平台航向与相对角求 yaw_B 后转到 B 系发布。
+     * 不改写 SpVision 字段。姿态无效或导航超时（nav_valid=0）则保持遥控结果。 */
+    if (double_yaw.pc.nav_valid && double_yaw.world_pose_valid) {
+        const float yaw_B = WrapAngle(
+            double_yaw.world_pose.platform_yaw - big_yaw.debug.relative_angle_rad);
+        float vx_b = 0.0f, vy_b = 0.0f, wz_b = 0.0f;
+        if (PcNavGroundToBody(yaw_B, double_yaw.pc.nav.vx, double_yaw.pc.nav.vy,
+                              double_yaw.pc.nav.wz, &vx_b, &vy_b, &wz_b)) {
+            const float length = hypotf(vx_b, vy_b);
+            if (length > DOUBLE_YAW_CHASSIS_RC_MAX_SPEED && length > 1e-6f) {
+                const float scale = DOUBLE_YAW_CHASSIS_RC_MAX_SPEED / length;
+                vx_b *= scale;
+                vy_b *= scale;
+            }
+            if (fabsf(wz_b) > CHASSIS_RC_MAX_VELOCITY) {
+                wz_b = copysignf(CHASSIS_RC_MAX_VELOCITY, wz_b);
+            }
+            double_yaw.navigation.vx_m_s = vx_b;
+            double_yaw.navigation.vy_m_s = vy_b;
+            if (double_yaw.navigation.mode != BOARD_MODE_SPIN) {
+                double_yaw.navigation.wz_rad_s = wz_b;
+                double_yaw.spin_wz_output_rad_s = wz_b;
+            }
+            double_yaw.navigation.valid = true;
+        }
+    }
+#endif
 }
 
 #if PC_LINK_ENABLE
@@ -1145,7 +1182,7 @@ static bool ApplyVisionCommand(void)
         }
         double_yaw.speed_feedforward = 0.0f;
         double_yaw.current_feedforward = 0.0f;
-        /* 自瞄时小 Yaw 在 ±8° 软死区内屏蔽视觉速度前馈给大 Yaw（超过后 4° 线性平滑接入），
+        /* 自瞄时小 Yaw 在 ±12° 软死区内屏蔽视觉速度前馈给大 Yaw（超过后 4° 线性平滑接入），
          * 防止打对方小陀螺高频切板时把正负 yaw_vel 灌进大 Yaw 引起晃动；我方底盘补偿不受影响。 */
         const float vision_ff_scale = Clamp(
             (fabsf(double_yaw.encoder_angle) - BIG_YAW_SOFT_DEADBAND_RAD) / 0.069813170f,
@@ -1156,6 +1193,7 @@ static bool ApplyVisionCommand(void)
             : 0.0f;
         double_yaw.search_latched = false;
         double_yaw.search_world_goal_valid = false;
+        double_yaw.search_settle_timing = false;
     } else if (double_yaw.pc.command_valid && command->mode == SP_VISION_SEARCH) {
         if (double_yaw.world_selected || double_yaw.last_visual_mode != SP_VISION_SEARCH) {
             WorldYawReset(&double_yaw.world);
@@ -1170,30 +1208,41 @@ static bool ApplyVisionCommand(void)
             double_yaw.last_visual_mode != SP_VISION_SEARCH;
         const bool rel_changed = fabsf(WrapAngle(
             command->big_yaw_yaw - double_yaw.last_search_relative)) > 0.0087266463f;
-        bool should_latch = first_latch;
-        if (!should_latch && rel_changed) {
-            if (double_yaw.search_world_goal_valid && double_yaw.world_pose_valid) {
-                const float rem_err = fabsf(WrapAngle(
-                    double_yaw.search_world_goal - double_yaw.world_pose.platform_yaw));
-                const float candidate_goal = WrapAngle(
-                    double_yaw.world_pose.platform_yaw + command->big_yaw_yaw);
-                const float goal_jump = fabsf(WrapAngle(
-                    candidate_goal - double_yaw.search_world_goal));
-                /* 正在大角度转向期间（剩余误差 > 8°）忽略 30fps 延迟帧微变，一次性转到位；
-                 * 仅在已基本到位或明显换目标（> 30°）时才重锁。 */
-                should_latch = (rem_err <= BIG_YAW_SEARCH_SETTLE_RAD) ||
-                               (goal_jump >= BIG_YAW_SEARCH_RETARGET_RAD);
-            } else {
-                const float rem_err = fabsf(WrapAngle(
-                    double_yaw.big_target - big_yaw.debug.relative_angle_rad));
-                should_latch = (rem_err <= BIG_YAW_SEARCH_SETTLE_RAD);
-            }
+        /* 转向途中严禁被其他副相机新帧或 30fps 延迟帧重锁叠加：
+         * 必须到位（误差 <= 8°）、世界系角速度停稳（指令与实测均 <= 0.5 rad/s）并连续稳定 120 ms 后才允许重锁。 */
+        float rem_err = 0.0f;
+        if (!first_latch) {
+            rem_err = (double_yaw.search_world_goal_valid && double_yaw.world_pose_valid)
+                ? fabsf(WrapAngle(double_yaw.search_world_goal - double_yaw.world_pose.platform_yaw))
+                : fabsf(WrapAngle(double_yaw.big_target - big_yaw.debug.relative_angle_rad));
         }
+        const float cmd_world_rate =
+            big_yaw.debug.joint_rate_target_rad_s - double_yaw.chassis_rate_ff;
+        const float meas_world_rate =
+            big_yaw.debug.joint_vel_rad_s +
+            (double_yaw.feedback.seen ? double_yaw.feedback.chassis_rate : 0.0f);
+        const bool settled_now = !first_latch &&
+            (rem_err <= BIG_YAW_SEARCH_SETTLE_RAD) &&
+            (fabsf(cmd_world_rate) <= BIG_YAW_SEARCH_RELATCH_MAX_RATE_RAD_S) &&
+            (fabsf(meas_world_rate) <= BIG_YAW_SEARCH_RELATCH_MAX_RATE_RAD_S);
+        if (settled_now) {
+            if (!double_yaw.search_settle_timing) {
+                double_yaw.search_settle_timing = true;
+                double_yaw.search_settled_ms = double_yaw.now;
+            }
+        } else {
+            double_yaw.search_settle_timing = false;
+        }
+        const bool relatch_ready = double_yaw.search_settle_timing &&
+            ((uint32_t)(double_yaw.now - double_yaw.search_settled_ms) >=
+             BIG_YAW_SEARCH_RELATCH_HOLD_MS);
+        const bool should_latch = first_latch || (rel_changed && relatch_ready);
         if (should_latch) {
             double_yaw.big_target = WrapAngle(
                 big_yaw.debug.relative_angle_rad + command->big_yaw_yaw);
             double_yaw.last_search_relative = command->big_yaw_yaw;
             double_yaw.search_latched = true;
+            double_yaw.search_settle_timing = false;
             /* world_pose 有效时同时锁存世界目标，之后由 UpdateBigYawTarget 每拍换算；
              * 无效则退回相对角锁存。 */
             double_yaw.search_world_goal_valid = double_yaw.world_pose_valid;
@@ -1788,6 +1837,7 @@ void GimbalReference(void)
         }
         double_yaw.search_latched = false;
         double_yaw.search_world_goal_valid = false;
+        double_yaw.search_settle_timing = false;
         double_yaw.last_visual_mode = SP_VISION_IDLE;
 #endif
         /* 手动 pitch 由 IMU 闭环跟踪参考（上电为 0）。位置遥控诊断才走关节 MIT。 */

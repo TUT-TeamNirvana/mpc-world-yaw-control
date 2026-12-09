@@ -365,7 +365,7 @@
 #define GIMBAL_PITCH_MOTION_VEL_REF (0.0f)         // rad/s
 /* MIT 内环：IMU 模式 next≈当前角，主要靠 kd 跟 rate_cmd。
  * 2026-12-01：vision mode=0 时 hold 微抖 → 略增 kd 抑噪声放大。 */
-#define GIMBAL_PITCH_MOTION_KP (45.0f)
+#define GIMBAL_PITCH_MOTION_KP (80.0f)
 #define GIMBAL_PITCH_MOTION_KD (6.5f)
 /* 常值偏置（重力模型之外）；有公式补偿时一般为 0。 */
 #define GIMBAL_PITCH_MOTION_TORQUE_FF (0.0f)

@@ -115,3 +115,20 @@ bool PcStateEncode(const PcState *s, uint8_t out[PC_STATE_BYTES])
     for (unsigned i=0;i<6;++i) WriteFloat(out+2+4*i,f[i]);
     append_CRC16_check_sum(out,PC_STATE_BYTES); return true;
 }
+
+bool PcNavGroundToBody(float yaw_body_rad, float vx_g, float vy_g, float wz_g,
+                       float *vx_b, float *vy_b, float *wz_b)
+{
+    if (vx_b) *vx_b = 0.0f;
+    if (vy_b) *vy_b = 0.0f;
+    if (wz_b) *wz_b = 0.0f;
+    if (!vx_b || !vy_b || !wz_b) return false;
+    if (!isfinite(yaw_body_rad) || !isfinite(vx_g) || !isfinite(vy_g) || !isfinite(wz_g))
+        return false;
+    const float c = cosf(yaw_body_rad);
+    const float s = sinf(yaw_body_rad);
+    *vx_b = c * vx_g + s * vy_g;
+    *vy_b = -s * vx_g + c * vy_g;
+    *wz_b = wz_g;
+    return isfinite(*vx_b) && isfinite(*vy_b) && isfinite(*wz_b);
+}
