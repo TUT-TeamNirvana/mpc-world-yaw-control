@@ -585,6 +585,9 @@ static void BigYawLocalSendCmd(uint32_t now)
     }
 }
 
+#if defined(__GNUC__)
+__attribute__((unused))
+#endif
 static float SpinWaveTarget(float phase_rad)
 {
     if (!isfinite(phase_rad)) return 0.0f;
@@ -610,8 +613,10 @@ static float UpdateSpinYawRate(bool active, float desired_non_spin,
         double_yaw.spin_profile_engaged = true;
     }
 
-    const float desired = active ? SpinWaveTarget(double_yaw.spin_phase_rad)
-                                 : desired_non_spin;
+    const float spin_target = CHASSIS_SPIN_WAVE_ENABLE
+        ? SpinWaveTarget(double_yaw.spin_phase_rad)
+        : CHASSIS_SPIN_WZ;
+    const float desired = active ? spin_target : desired_non_spin;
     const float max_step = CHASSIS_SPIN_SLEW_RATE * dt_s;
     const float error = desired - double_yaw.spin_wz_output_rad_s;
     if (fabsf(error) <= max_step) {
@@ -622,10 +627,10 @@ static float UpdateSpinYawRate(bool active, float desired_non_spin,
     }
 
     double_yaw.spin_wave_active = active;
-    if (active) {
+    if (active && CHASSIS_SPIN_WAVE_ENABLE) {
         double_yaw.spin_phase_rad = WrapAngle(double_yaw.spin_phase_rad +
             (2.0f * DOUBLE_YAW_PI / CHASSIS_SPIN_PERIOD_S) * dt_s);
-    } else if (!double_yaw.spin_profile_engaged) {
+    } else if (!active && !double_yaw.spin_profile_engaged) {
         double_yaw.spin_phase_rad = -0.5f * DOUBLE_YAW_PI;
     }
     return double_yaw.spin_wz_output_rad_s;

@@ -24,6 +24,10 @@
 #endif
 
 #if CHASSIS_DIAG_LOG
+#if CHASSIS_POWER_LIMIT_ENABLE || SUP_CAP_ENABLE
+#include "power.h"
+#include "SupCap.h"
+#endif
 static const char *StopReasonName(ChassisStopReason_e r)
 {
     switch (r) {
@@ -458,6 +462,26 @@ static void LogDiag(void)
         (long)(navigation_snapshot.vy_m_s * 1000.0f),
         (long)(navigation_snapshot.wz_rad_s * 1000.0f),
         (long)(chassis.yaw_delta * 1000.0f));
+#if CHASSIS_POWER_LIMIT_ENABLE || SUP_CAP_ENABLE
+    {
+        const PowerControllerOutput *pw = PowerLimitGetDebug();
+        const PowerEnergyStatus *en = PowerEnergyGetDebug();
+        SupCap_s cap;
+        GetSupCapSnapshot(&cap);
+        /* SEGGER_RTT_printf 不支持 %f，功率值按 0.1 W 整数打印（如 800 表示 80.0 W）。 */
+        LOGINFO(
+            "[power] cap_st=%u cap_ok=%u cap_e=%u cap_p10=%ld ref_ok=%u ref_lim10=%ld "
+            "buf=%u pmax10=%ld ppre10=%ld ppost10=%ld lim=%u feas=%u",
+            (unsigned)cap.state, (unsigned)en->cap_feedback_valid,
+            (unsigned)en->cap_energy, (long)(en->measured_chassis_power_w * 10.0f),
+            (unsigned)en->referee_feedback_valid, (long)(en->referee_power_limit_w * 10.0f),
+            (unsigned)en->referee_energy_buffer,
+            (long)(en->final_power_limit_w * 10.0f),
+            (long)(pw->power_before_w * 10.0f),
+            (long)(pw->power_after_w * 10.0f),
+            (unsigned)pw->limited, (unsigned)pw->feasible);
+    }
+#endif
 }
 #endif
 

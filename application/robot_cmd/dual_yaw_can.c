@@ -56,6 +56,13 @@ static void CopySnapshot(void *out, const void *source, size_t size)
     __set_PRIMASK(mask);
 }
 
+static bool SnapshotTimedOut(uint32_t now, uint32_t sample_ms)
+{
+    /* 若高优先级任务在调用方取 now 后更新了快照，sample_ms 可能领先 now 1~2 ms，
+     * 用有符号差值避免 uint32_t 下溢成 0xFFFFFFFF 误判超时。 */
+    return (int32_t)(now - sample_ms) >= (int32_t)DUAL_YAW_TIMEOUT_MS;
+}
+
 static bool PutScaled(uint8_t *data, float value, float scale)
 {
     float scaled = value * scale;
@@ -438,7 +445,7 @@ static bool SendUpperNavigationFrame(uint32_t now)
     uint32_t mask = __get_PRIMASK();
     __disable_irq();
     navigation = published_navigation;
-    if (!navigation_published || (uint32_t)(now - navigation_ms) >= DUAL_YAW_TIMEOUT_MS)
+    if (!navigation_published || SnapshotTimedOut(now, navigation_ms))
         memset(&navigation, 0, sizeof(navigation));
     __set_PRIMASK(mask);
 
@@ -461,7 +468,7 @@ static bool SendUpperStateFrame(uint32_t now)
     uint32_t mask = __get_PRIMASK();
     __disable_irq();
     state = published_upper_state;
-    if (!upper_state_published || (uint32_t)(now - upper_state_ms) >= DUAL_YAW_TIMEOUT_MS)
+    if (!upper_state_published || SnapshotTimedOut(now, upper_state_ms))
         memset(&state, 0, sizeof(state));
     __set_PRIMASK(mask);
 
@@ -487,7 +494,7 @@ static bool SendLowerStatusFrame(uint32_t now)
     uint32_t mask = __get_PRIMASK();
     __disable_irq();
     status = published_status;
-    if (!status_seen || (uint32_t)(now - status_ms) >= DUAL_YAW_TIMEOUT_MS)
+    if (!status_seen || SnapshotTimedOut(now, status_ms))
         memset(&status, 0, sizeof(status));
     __set_PRIMASK(mask);
 
@@ -510,7 +517,7 @@ static bool SendLowerFeedbackFrame(uint32_t now)
     uint32_t mask = __get_PRIMASK();
     __disable_irq();
     feedback = published_feedback;
-    if (!feedback_seen || (uint32_t)(now - feedback.sample_ms) >= DUAL_YAW_TIMEOUT_MS)
+    if (!feedback_seen || SnapshotTimedOut(now, feedback.sample_ms))
         memset(&feedback, 0, sizeof(feedback));
     __set_PRIMASK(mask);
 
@@ -534,7 +541,7 @@ static bool SendLowerRefereeFrame(uint32_t now)
     uint32_t mask = __get_PRIMASK();
     __disable_irq();
     referee = published_referee;
-    if (!referee_published || (uint32_t)(now - referee_ms) >= DUAL_YAW_TIMEOUT_MS)
+    if (!referee_published || SnapshotTimedOut(now, referee_ms))
         memset(&referee, 0, sizeof(referee));
     __set_PRIMASK(mask);
 
@@ -558,7 +565,7 @@ static bool SendLowerReadinessFrame(uint32_t now)
     uint32_t mask = __get_PRIMASK();
     __disable_irq();
     readiness = published_readiness;
-    if (!readiness_published || (uint32_t)(now - readiness_ms) >= DUAL_YAW_TIMEOUT_MS)
+    if (!readiness_published || SnapshotTimedOut(now, readiness_ms))
         memset(&readiness, 0, sizeof(readiness));
     __set_PRIMASK(mask);
 
@@ -640,7 +647,7 @@ static bool SequenceFresh(uint8_t next, uint8_t previous, uint32_t previous_ms,
                           bool seen, uint32_t now)
 {
     uint8_t delta = (uint8_t)(next - previous);
-    return !seen || (uint32_t)(now - previous_ms) >= DUAL_YAW_TIMEOUT_MS ||
+    return !seen || SnapshotTimedOut(now, previous_ms) ||
            (delta != 0U && delta < 128U);
 }
 
@@ -756,7 +763,7 @@ bool BoardLinkGetNavigation(BoardNavigation_t *out)
     if (out == NULL) return false;
     CopySnapshot(out, &received_navigation, sizeof(*out));
     if (ROBOT_BOARD_ROLE != BOARD_ROLE_CHASSIS || !out->valid ||
-        (uint32_t)(HAL_GetTick() - out->received_ms) >= DUAL_YAW_TIMEOUT_MS) {
+        SnapshotTimedOut(HAL_GetTick(), out->received_ms)) {
         memset(out, 0, sizeof(*out));
         return false;
     }
@@ -768,7 +775,7 @@ bool BoardLinkGetBigYawCommand(BigYawCommand_t *out)
     if (out == NULL) return false;
     CopySnapshot(out, &received_command, sizeof(*out));
     if (ROBOT_BOARD_ROLE != BOARD_ROLE_CHASSIS || !out->valid ||
-        (uint32_t)(HAL_GetTick() - out->received_ms) >= DUAL_YAW_TIMEOUT_MS) {
+        SnapshotTimedOut(HAL_GetTick(), out->received_ms)) {
         memset(out, 0, sizeof(*out));
         return false;
     }
@@ -780,7 +787,7 @@ bool BoardLinkGetUpperState(BoardUpperState_t *out)
     if (out == NULL) return false;
     CopySnapshot(out, &received_upper_state, sizeof(*out));
     if (ROBOT_BOARD_ROLE != BOARD_ROLE_CHASSIS || !upper_state_seen || !out->valid ||
-        (uint32_t)(HAL_GetTick() - out->received_ms) >= DUAL_YAW_TIMEOUT_MS) {
+        SnapshotTimedOut(HAL_GetTick(), out->received_ms)) {
         memset(out, 0, sizeof(*out));
         return false;
     }
@@ -797,7 +804,7 @@ bool BoardLinkGetStatus(BoardControlStatus_t *out)
     bool seen = received_status_seen;
     __set_PRIMASK(mask);
     if (ROBOT_BOARD_ROLE != BOARD_ROLE_GIMBAL || !seen ||
-        (uint32_t)(HAL_GetTick() - out->received_ms) >= DUAL_YAW_TIMEOUT_MS) {
+        SnapshotTimedOut(HAL_GetTick(), out->received_ms)) {
         memset(out, 0, sizeof(*out));
         return false;
     }
@@ -811,7 +818,7 @@ bool BoardLinkGetBigYawFeedback(BigYawFeedback_t *out)
     /* 大 Yaw 电机已迁上板 CAN2：本帧是下板底盘角速度遥测，不再要求 MOTOR_ONLINE。 */
     if (ROBOT_BOARD_ROLE != BOARD_ROLE_GIMBAL ||
         !(out->flags & BIG_YAW_FEEDBACK_VALID) ||
-        (uint32_t)(HAL_GetTick() - out->sample_ms) >= DUAL_YAW_TIMEOUT_MS) {
+        SnapshotTimedOut(HAL_GetTick(), out->sample_ms)) {
         memset(out, 0, sizeof(*out));
         return false;
     }
@@ -823,7 +830,7 @@ bool BoardLinkGetChassisReadiness(BoardChassisReadiness_t *out)
     if (out == NULL) return false;
     CopySnapshot(out, &received_readiness, sizeof(*out));
     if (ROBOT_BOARD_ROLE != BOARD_ROLE_GIMBAL || !received_readiness_seen ||
-        (uint32_t)(HAL_GetTick() - out->received_ms) >= DUAL_YAW_TIMEOUT_MS) {
+        SnapshotTimedOut(HAL_GetTick(), out->received_ms)) {
         memset(out, 0, sizeof(*out));
         return false;
     }
@@ -835,7 +842,7 @@ bool BoardLinkGetRefereeState(BoardRefereeState_t *out)
     if (out == NULL) return false;
     CopySnapshot(out, &received_referee, sizeof(*out));
     if (ROBOT_BOARD_ROLE != BOARD_ROLE_GIMBAL || !received_referee_seen || !out->valid ||
-        (uint32_t)(HAL_GetTick() - out->received_ms) >= DUAL_YAW_TIMEOUT_MS) {
+        SnapshotTimedOut(HAL_GetTick(), out->received_ms)) {
         memset(out, 0, sizeof(*out));
         return false;
     }
@@ -859,7 +866,7 @@ bool BoardLinkPeerOnline(void)
             last = received_navigation.received_ms;
     }
     __set_PRIMASK(mask);
-    return seen && (uint32_t)(HAL_GetTick() - last) < DUAL_YAW_TIMEOUT_MS;
+    return seen && !SnapshotTimedOut(HAL_GetTick(), last);
 }
 
 void BoardLinkReadTxDiagnostics(BoardLinkTxDiagnostics_t *out)

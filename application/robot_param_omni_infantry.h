@@ -25,7 +25,7 @@
 #ifndef PC_AIM_ENABLE
 #define PC_AIM_ENABLE 0                    // 下板不解析视觉目标
 #endif
-#define CHASSIS_CONTROL_TIME_MS 10U        // 底盘闭环与双板功能周期10ms
+#define CHASSIS_CONTROL_TIME_MS 2U         // 底盘闭环周期2ms (500Hz)，与北极熊原版一致，消除10ms下25Hz拍频振荡
 #define MECHANICAL_ARM_TYPE MECHANICAL_ARM_NONE  //选择机械臂类型
 #define __GYRO_BIAS_YAW 0.0f                     // 开机imu_calibrate_gyro()已校准零飘，此处不再叠加固定偏置
 
@@ -41,24 +41,24 @@
 
 /* 超级电容控制器：CAN2上使用0x061命令、0x051反馈。
  * 20ms周期满足说明书10~50ms要求；100ms无反馈进入掉线禁用状态。 */
-/* 底盘单独调试期间临时关闭：不创建超电任务，也不解析超电反馈。 */
-#define SUP_CAP_ENABLE 0
+/* 启用超级电容通信与状态机：CAN2 上使用 0x061 命令、0x051 反馈。 */
+#define SUP_CAP_ENABLE 1
 #define SUP_CAP_CAN 2U
 #define SUP_CAP_COMMAND_PERIOD_MS 20U
 #define SUP_CAP_FEEDBACK_TIMEOUT_MS 100U
-#define SUP_CAP_DEFAULT_POWER_LIMIT 80U
+#define SUP_CAP_DEFAULT_POWER_LIMIT 100U
 #define SUP_CAP_DEFAULT_ENERGY_BUFFER 50U
 #define SUP_CAP_TX_FAILURE_LIMIT 3U
 
-/* 底盘单独调试期间临时关闭：保留功率模块代码，但跳过功率限幅调用。 */
-#define CHASSIS_POWER_LIMIT_ENABLE 0
+/* 启用下板四轮底盘功率模型限幅调用。 */
+#define CHASSIS_POWER_LIMIT_ENABLE 1
 
 /* 裁判系统接在下板（底盘）USART6：PG9=RX / PG14=TX，115200 8N1，DMA双缓冲。
  * 下板只负责接收与解算，枪口热量/弹速经板间帧 index=2 转发给上板发射机构；
  * 上板角色不接裁判串口，故 robot_param_omni_gimbal.h 里该项为 0。 */
 #define REFEREE_COMM_ENABLE 1
-/* 底盘功率限幅仍为关闭状态，射频数据只用于热量与弹速，不改底盘出力。 */
-#define REFEREE_POWER_LIMIT_ENABLE 0
+/* 开启裁判系统底盘功率上限与缓冲能量读取，接入功率外环与超电控制。 */
+#define REFEREE_POWER_LIMIT_ENABLE 1
 
 //电机ID ---------------------
 #define WHEEL_1_ID (1) // front-left
@@ -99,10 +99,9 @@
 #define WHEEL_4_MODE (0)
 
 /* 2026-11-25 移植 LIF 的 Improve PID 后，底盘环路改用 PID_calc_dt（按真实 dt 积分）。
- * 那一版 Ki/Kd 的单位是"每秒"，旧参数是"每次调用"。为了不重新整定，
- * 下面继续写原来好记的"每周期"数值，由宏按标称控制周期换算，数值上完全等价：
- *   旧 Iout += 0.02*err  每 10ms  ==  新 Iout += 2.0*err*dt
- * 改 CHASSIS_CONTROL_PERIOD_MS 时这两个宏会自动跟着变，不用再手改 Ki。 */
+ * 2026-12-09 恢复底盘内环周期为 2 ms (500 Hz)，对齐北极熊原版离散稳定性；
+ * 2 ms 下：CHASSIS_PID_KI(0.01f) = 5.0 /s，CHASSIS_PID_KD(0.1f) = 0.0002 s，
+ * 与北极熊原版 2 ms 离散参数 Ki=0.01、Kd=0.1 完全等价；10 ms 外环单独按自身周期写死。 */
 #define CHASSIS_PID_KI(x) ((x) * (1000.0f / (float)CHASSIS_CONTROL_PERIOD_MS))
 #define CHASSIS_PID_KD(x) ((x) * ((float)CHASSIS_CONTROL_PERIOD_MS / 1000.0f))
 
@@ -110,16 +109,16 @@
 /* 四轮各用独立PID及独立参数；速度单位转子rad/s，输出C620电流指令原始值。
  * 2026-11-29：170/150 → 145/135，继续压回中抖动；ID2 右前仍低一档。 */
 #define KP_OMNI_VEL_ID1 (145.0f) // 左前
-#define KI_OMNI_VEL_ID1 CHASSIS_PID_KI(0.02f)
+#define KI_OMNI_VEL_ID1 CHASSIS_PID_KI(0.01f)
 #define KD_OMNI_VEL_ID1 CHASSIS_PID_KD(0.1f)
 #define KP_OMNI_VEL_ID2 (135.0f) // 右前：172638日志回中抖动较明显，比其余三轮再低一档
-#define KI_OMNI_VEL_ID2 CHASSIS_PID_KI(0.02f)
+#define KI_OMNI_VEL_ID2 CHASSIS_PID_KI(0.01f)
 #define KD_OMNI_VEL_ID2 CHASSIS_PID_KD(0.1f)
 #define KP_OMNI_VEL_ID3 (145.0f) // 右后
-#define KI_OMNI_VEL_ID3 CHASSIS_PID_KI(0.02f)
+#define KI_OMNI_VEL_ID3 CHASSIS_PID_KI(0.01f)
 #define KD_OMNI_VEL_ID3 CHASSIS_PID_KD(0.1f)
 #define KP_OMNI_VEL_ID4 (145.0f) // 左后
-#define KI_OMNI_VEL_ID4 CHASSIS_PID_KI(0.02f)
+#define KI_OMNI_VEL_ID4 CHASSIS_PID_KI(0.01f)
 #define KD_OMNI_VEL_ID4 CHASSIS_PID_KD(0.1f)
 #define MAX_IOUT_OMNI_VEL (1000.0f)
 #define MAX_OUT_OMNI_VEL (16000.0f)
@@ -139,7 +138,7 @@
 /* 下载版Vx/Vy外环：10ms PI，轮速内环2ms；反馈为轮速反算，非独立地面测速。 */
 #define CHASSIS_BODY_VEL_ENABLE 1
 #define KP_CHASSIS_BODY_VEL (0.40f)
-#define KI_CHASSIS_BODY_VEL CHASSIS_PID_KI(0.002f) // 每10ms更新一次积分，换算成每秒
+#define KI_CHASSIS_BODY_VEL (0.20f) // 10ms外环：0.002/10ms = 0.20/s（独立于2ms内环周期）
 #define MAX_IOUT_CHASSIS_BODY_VEL (0.15f) // m/s
 #define MAX_OUT_CHASSIS_BODY_VEL (0.30f) // 每轴修正m/s
 #define CHASSIS_BODY_MAX_SPEED (2.4f) // 修正后合速度上限，独立于2.0m/s遥控目标
@@ -150,8 +149,8 @@
  * enable=0恢复直接Wz；若关闭，也需关闭下方航向环。 */
 #define CHASSIS_YAW_RATE_ENABLE 1
 #define KP_CHASSIS_YAW_RATE (0.20f)
-#define KI_CHASSIS_YAW_RATE CHASSIS_PID_KI(0.004f) // 首轮恒速仍快约2~3%，小幅加快积分纠偏，待复测
-#define KD_CHASSIS_YAW_RATE CHASSIS_PID_KD(0.0f)
+#define KI_CHASSIS_YAW_RATE (0.40f) // 10ms外环：0.004/10ms = 0.40/s（独立于2ms内环周期）
+#define KD_CHASSIS_YAW_RATE (0.0f)
 #define MAX_IOUT_CHASSIS_YAW_RATE (0.25f) // rad/s
 #define MAX_OUT_CHASSIS_YAW_RATE (0.60f) // rad/s，纠偏量
 #define CHASSIS_YAW_COMMAND_MAX (5.0f) // rad/s，追加纠偏后的硬上限，不改变遥控±4
@@ -167,8 +166,8 @@
  * 外环20ms，输入角度误差rad、输出目标角速度rad/s；先只用P。 */
 #define CHASSIS_HEADING_ENABLE 1
 #define KP_CHASSIS_HEADING (2.0f)
-#define KI_CHASSIS_HEADING CHASSIS_PID_KI(0.0f)
-#define KD_CHASSIS_HEADING CHASSIS_PID_KD(0.0f)
+#define KI_CHASSIS_HEADING (0.0f)
+#define KD_CHASSIS_HEADING (0.0f)
 #define MAX_IOUT_CHASSIS_HEADING (0.0f)
 #define CHASSIS_HEADING_MAX_RATE (1.0f) // 航向恢复速度上限rad/s，非遥控转速上限
 #define CHASSIS_HEADING_DEADBAND_RAD (0.0087266463f) // 0.5度，容许微小偏差
@@ -185,8 +184,8 @@
 #define CHASSIS_IMU_YAW_SIGN 1 // IMU映射至底盘系：逆时针角速度为正，首测必须核对
 /* DM-J4310编码器正方向与底盘Yaw正方向相反；仅修正底盘使用的云台相对角。 */
 #define CHASSIS_GIMBAL_YAW_SIGN (-1)
-#define CHASSIS_CONTROL_PERIOD_MS 10U
-#define CHASSIS_CONTROL_MAX_GAP_MS 30U
+#define CHASSIS_CONTROL_PERIOD_MS 2U
+#define CHASSIS_CONTROL_MAX_GAP_MS 10U
 #define CHASSIS_MODE_SWITCH_INDEX 0U
 #define CHASSIS_SPIN_SWITCH_INDEX 1U
 #define CHASSIS_LOCK_ON_WHEEL_OFFLINE 1

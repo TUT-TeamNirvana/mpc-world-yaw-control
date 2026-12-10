@@ -27,8 +27,9 @@ static int16_t FloatToCurrentCommand(float value, int16_t limit)
 static float CurrentCommandToTorqueScale(const PowerControllerConfig *config)
 {
     if (config == NULL || config->current_command_max <= 0) return 0.0f;
-    return config->torque_constant_nm_per_a * config->motor_current_max_a *
-           config->reduction_ratio / (float)config->current_command_max;
+    /* torque_constant_nm_per_a 已是含减速箱的输出轴转矩常数（M3508 约 0.30 N·m/A），不再重复乘减速比。 */
+    return config->torque_constant_nm_per_a * config->motor_current_max_a /
+           (float)config->current_command_max;
 }
 
 void PowerControllerConfigDefault(PowerControllerConfig *config)

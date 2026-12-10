@@ -150,16 +150,18 @@
 #define MAX_IOUT_CHASSIS_YAW_RATE (0.25f)  // rad/s
 #define MAX_OUT_CHASSIS_YAW_RATE (0.60f)   // rad/s，纠偏量
 #define CHASSIS_YAW_COMMAND_MAX (5.0f)     // rad/s，追加纠偏后的硬上限，不改变遥控±4
-/* 双Yaw小陀螺同向正弦变速：0.4~1.2 转/秒（1转=2π rad），3 s一周期。
- * 注意：大Yaw需持续反转跟随该角速度，最大 1.2 转/秒≈7.54 rad/s，BIG_YAW_SPEED_MAX_RAD_S(15) 余量充足；
- * 3.6 rad/s^2 为转速斜坡上限（正弦峰值加速度约 3.1 rad/s^2）。 */
+/* 双Yaw小陀螺模式选择与转速规划：
+ * - CHASSIS_SPIN_WAVE_ENABLE=0：普通恒速小陀螺，恒定目标 CHASSIS_SPIN_WZ (8.0 rad/s ≈ 1.27 转/秒 ≈ 76.4 rpm)；
+ * - CHASSIS_SPIN_WAVE_ENABLE=1：同向正弦变速小陀螺（0.4~1.2 转/秒，3 s 一周期）；
+ * 起停均受 3.6 rad/s^2 斜坡平滑限幅，BIG_YAW_SPEED_MAX_RAD_S(15) 余量充足。 */
+#define CHASSIS_SPIN_WAVE_ENABLE 0
 #define CHASSIS_SPIN_WZ_MIN (2.5132741f)      /* 0.4 转/秒 */
 #define CHASSIS_SPIN_WZ_CENTER (5.0265482f)   /* 0.8 转/秒 */
 #define CHASSIS_SPIN_WZ_MAX (7.5398224f)      /* 1.2 转/秒 */
 #define CHASSIS_SPIN_WZ_AMPLITUDE (2.5132741f)
 #define CHASSIS_SPIN_PERIOD_S (3.0f)
 #define CHASSIS_SPIN_SLEW_RATE (3.6f)
-#define CHASSIS_SPIN_WZ CHASSIS_SPIN_WZ_CENTER
+#define CHASSIS_SPIN_WZ (8.0f) /* 赛场主流全向轮哨兵恒速小陀螺：8.0 rad/s ≈ 1.27 转/秒 ≈ 76.4 rpm */
 #define CHASSIS_SPIN_MAX_SPEED (1.5f)  // 小陀螺车体系平移目标合速度，m/s
 #define CHASSIS_SPIN_COMMAND_MAX (CHASSIS_SPIN_WZ_MAX + MAX_OUT_CHASSIS_YAW_RATE)
 #define CHASSIS_SPIN_EXIT_RATE (0.15f)  // 退出旋转后降至此角速度以内才捕获新航向
