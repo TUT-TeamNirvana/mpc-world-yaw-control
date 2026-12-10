@@ -19,6 +19,8 @@
 #define SUP_CAP_REFEREE_POWER_MIN 30U
 #define SUP_CAP_REFEREE_POWER_MAX 250U
 #define SUP_CAP_ENERGY_BUFFER_MAX 300U
+#define SUP_CAP_FAULT_RESTART_COOLDOWN_MS 2000U
+#define SUP_CAP_FAULT_RESTART_MAX_ATTEMPTS 3U
 
 typedef enum {
     SUP_CAP_1 = 1,
@@ -83,6 +85,8 @@ typedef struct
     uint32_t last_tx_time;
     uint32_t tx_fail_count;
     uint8_t consecutive_tx_failures;
+    uint32_t last_restart_time;
+    uint8_t fault_restart_attempts;
 } SupCap_s;
 
 void SupCapInit(SupCap_s *p_sup_cap, uint8_t can);
