@@ -7,6 +7,11 @@
 #include <stddef.h>
 #include <math.h>
 #include <string.h>
+#if CHASSIS_POWER_LIMIT_ENABLE || SUP_CAP_ENABLE
+#include "power.h"
+#include "SupCap.h"
+#include <stdio.h>
+#endif
 
 _Static_assert(sizeof(ChassisTelemetryFrame_t) == 428 && offsetof(ChassisTelemetryFrame_t, crc32) == 424,
                "Telemetry wire layout changed");
@@ -18,6 +23,61 @@ ChassisTelemetryDebug_t chassis_telemetry_debug;
 static char up_buffer[8192];
 static uint32_t previous_ms;
 static ChassisTelemetryFrame_t frame;
+#if CHASSIS_POWER_LIMIT_ENABLE || SUP_CAP_ENABLE
+static char power_up_buffer[2048];
+static uint8_t power_trace_ready;
+static uint32_t power_previous_ms;
+static uint8_t power_trace_printed;
+
+static long PowerDeci(float x)
+{
+    if (!isfinite(x)) return 0L;
+    float scaled = x * 10.0f;
+    if (scaled > 100000.0f) scaled = 100000.0f;
+    if (scaled < -100000.0f) scaled = -100000.0f;
+    return (long)scaled;
+}
+
+static void ChassisPowerTelemetrySample(uint32_t now)
+{
+    if (!power_trace_ready) return;
+    if (power_trace_printed && (uint32_t)(now - power_previous_ms) < 50U) return;
+    power_trace_printed = 1U;
+    power_previous_ms = now;
+
+    const PowerControllerOutput *pw = PowerLimitGetDebug();
+    const PowerEnergyStatus *en = PowerEnergyGetDebug();
+    SupCap_s cap;
+    GetSupCapSnapshot(&cap);
+
+    const unsigned long cap_pct10 = ((uint32_t)en->cap_energy * 1000U + 127U) / 255U;
+    char row[192];
+    const int n = snprintf(
+        row, sizeof(row),
+        "PW,%lu,%u,%u,%u,%u,%lu,%ld,%u,%ld,%u,%ld,%ld,%ld,%ld,%ld,%ld,%u,%u\n",
+        (unsigned long)now,
+        (unsigned)cap.state,
+        (unsigned)en->cap_feedback_valid,
+        (unsigned)en->cap_status_flags,
+        (unsigned)en->cap_energy,
+        cap_pct10,
+        PowerDeci(en->measured_chassis_power_w),
+        (unsigned)en->referee_feedback_valid,
+        PowerDeci(en->referee_power_limit_w),
+        (unsigned)en->referee_energy_buffer,
+        PowerDeci(en->full_max_power_w),
+        PowerDeci(en->base_max_power_w),
+        PowerDeci(en->power_upper_limit_w),
+        PowerDeci(en->final_power_limit_w),
+        PowerDeci(pw->power_before_w),
+        PowerDeci(pw->power_after_w),
+        (unsigned)pw->limited,
+        (unsigned)pw->feasible);
+    if (n > 0 && (size_t)n < sizeof(row)) {
+        SEGGER_RTT_Write(2, row, (unsigned)n);
+    }
+}
+#endif
 
 /* IEEE CRC32，与Python zlib.crc32一致，用于发现断帧、错位和损坏。 */
 static uint32_t FrameCRC(const uint8_t *p, unsigned size)
@@ -40,6 +100,14 @@ void ChassisTelemetryInit(void)
     if (SEGGER_RTT_ConfigUpBuffer(1, "chassis_pid_v5", up_buffer, sizeof(up_buffer),
                                  SEGGER_RTT_MODE_NO_BLOCK_SKIP) < 0)
         chassis_telemetry_debug.init_failed = 1;
+#if CHASSIS_POWER_LIMIT_ENABLE || SUP_CAP_ENABLE
+    power_trace_ready =
+        SEGGER_RTT_ConfigUpBuffer(2, "chassis_power_csv", power_up_buffer,
+                                  sizeof(power_up_buffer),
+                                  SEGGER_RTT_MODE_NO_BLOCK_SKIP) >= 0 ? 1U : 0U;
+    power_previous_ms = HAL_GetTick();
+    power_trace_printed = 0U;
+#endif
 }
 
 void ChassisTelemetrySample(void)
@@ -110,5 +178,8 @@ void ChassisTelemetrySample(void)
         chassis_telemetry_debug.sent++;
     else
         chassis_telemetry_debug.dropped++;
+#if CHASSIS_POWER_LIMIT_ENABLE || SUP_CAP_ENABLE
+    ChassisPowerTelemetrySample(now);
+#endif
 }
 #endif

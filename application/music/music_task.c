@@ -110,7 +110,7 @@ static bool lingzu_offline_pending = false;
 static uint32_t lingzu_offline_since = 0;
 #else
 static bool chassis_motor_offline_last;
-static bool hao_yun_lai_played = false;
+static bool see_you_again_played = false;
 #endif
 // static uint32_t last_task_time = 0;
 // static uint32_t task_duration = 0;
@@ -193,7 +193,7 @@ static void MusicInit(void)
     buzzer_off();
 #else
     music_step = STEP_INIT;
-    hao_yun_lai_played = false;
+    see_you_again_played = false;
 #endif
 
     // clang-format off
@@ -204,8 +204,8 @@ static void MusicInit(void)
     // MUSICS[unity]             = MusicUnityInit();
     // MUSICS[canon]             = MusicCanonInit();
     // MUSICS[castle_in_the_sky] = MusicCastleInTheSkyInit();
-    // MUSICS[see_you_again]     = MusicSeeYouAgainInit();
-    MUSICS[hao_yun_lai]       = MusicHaoYunLaiInit();
+    MUSICS[see_you_again]     = MusicSeeYouAgainInit();
+    // MUSICS[hao_yun_lai]       = MusicHaoYunLaiInit();
     MUSICS[gong_xi_fa_cai]    = MusicGongXiFaCaiInit();
     // MUSICS[deja_vu]           = MusicDejaVuInit();
     // clang-format on
@@ -296,10 +296,10 @@ static void MusicPlay(void)
 #if ROBOT_BOARD_ROLE == BOARD_ROLE_GIMBAL
                 buzzer_off();
 #else
-                if (!hao_yun_lai_played &&
+                if (!see_you_again_played &&
                     ((!ENABLE_CHECK_REFEREE_OFFLINE) || (!GetRefereeOffline()))) {
-                    if (PlayMusic(&MUSICS[hao_yun_lai], 0.1f)) {
-                        hao_yun_lai_played = true;
+                    if (PlayMusic(&MUSICS[see_you_again], 0.1f)) {
+                        see_you_again_played = true;
                         buzzer_off();
                     }
                 } else {
