@@ -25,7 +25,39 @@ extern "C" {
 #endif
 #ifndef POWER_ENERGY_MAX_CAP_DISCHARGE_W
 /* Maximum power added above the referee/base chassis power limit. */
-#define POWER_ENERGY_MAX_CAP_DISCHARGE_W 200.0f
+#define POWER_ENERGY_MAX_CAP_DISCHARGE_W 150.0f
+#endif
+
+/* 在线 RLS 辨识门控与物理夹紧参数。 */
+#ifndef POWER_RLS_INIT_DELTA
+#define POWER_RLS_INIT_DELTA 1.0e-5f
+#endif
+#ifndef POWER_RLS_LAMBDA
+#define POWER_RLS_LAMBDA 0.9999f
+#endif
+#ifndef POWER_RLS_K1_MIN
+#define POWER_RLS_K1_MIN 0.05f
+#endif
+#ifndef POWER_RLS_K1_MAX
+#define POWER_RLS_K1_MAX 0.80f
+#endif
+#ifndef POWER_RLS_K2_MIN
+#define POWER_RLS_K2_MIN 0.30f
+#endif
+#ifndef POWER_RLS_K2_MAX
+#define POWER_RLS_K2_MAX 3.00f
+#endif
+#ifndef POWER_RLS_MIN_MEASURED_POWER_W
+#define POWER_RLS_MIN_MEASURED_POWER_W 15.0f
+#endif
+#ifndef POWER_RLS_MAX_POWER_STEP_W
+#define POWER_RLS_MAX_POWER_STEP_W 15.0f
+#endif
+#ifndef POWER_RLS_MIN_LOSS_W
+#define POWER_RLS_MIN_LOSS_W 0.0f
+#endif
+#ifndef POWER_RLS_MAX_LOSS_W
+#define POWER_RLS_MAX_LOSS_W 150.0f
 #endif
 
 typedef struct
@@ -97,6 +129,9 @@ typedef struct
     uint8_t referee_feedback_valid;
     uint8_t using_cap_energy;
     uint8_t boost_enabled;
+    float rls_k1;
+    float rls_k2;
+    uint32_t rls_update_count;
 } PowerEnergyStatus;
 
 typedef float (*PowerPidCalculateFn)(
@@ -128,6 +163,15 @@ typedef struct
 void PowerRlsInit(PowerRls *rls, float delta, float lambda, float k1, float k2);
 void PowerRlsReset(PowerRls *rls, float delta, float k1, float k2);
 void PowerRlsUpdate(PowerRls *rls, const float sample[2], float measured_loss_w);
+uint8_t PowerRlsTryUpdate(
+    PowerRls *rls,
+    PowerControllerConfig *config,
+    const int16_t feedback_current[POWER_MOTOR_COUNT],
+    const float feedback_rpm[POWER_MOTOR_COUNT],
+    float measured_power_w,
+    uint8_t has_previous_power,
+    float previous_measured_power_w,
+    uint8_t feedback_valid);
 
 /* Project adapter. Called after ChassisConsole() and before ChassisSendCmd(). */
 void ChassisPowerLimit(void);
