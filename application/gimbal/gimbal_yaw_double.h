@@ -41,7 +41,10 @@
  * - 追随模式直接以小 Yaw 编码器角为误差，经单处连续软死区后做比例控制；
  * - 去掉 10ms 离散伪微分(-Kd*v)与死区反向急刹，靠驱动器内部速度环提供阻尼；
  * - 对前馈做一阶低通、对最终速度指令做加速度限幅，适配大 Yaw 载弹大惯量。 */
-#define BIG_YAW_ANGLE_KP 1.6f
+#define BIG_YAW_ANGLE_KP 4.2f
+/* 追随模式平方根制动包络减速度（rad/s^2）：大误差时提前按 7 rad/s^2 柔和减速收尾，
+ * 配合 13.5 rad/s^2 减速斜坡上限，兼顾跟手速度与不拍出大惯量机械回弹晃荡。 */
+#define BIG_YAW_FOLLOW_BRAKE_ACCEL_RAD_S2 7.0f
 /* Mode 3 全向搜寻专用比例增益（仍受加速度与速度上限保护），兼顾大角度转头干脆收尾与零过冲。 */
 #define BIG_YAW_SEARCH_KP 9.0f
 #define BIG_YAW_SEARCH_SETTLE_RAD 0.13962634f       /* 8°：到位重锁误差门限 */
@@ -50,22 +53,31 @@
 #define BIG_YAW_SEARCH_RELATCH_MAX_RATE_RAD_S 0.5f  /* Mode 3 停稳判据：世界系角速度上限（rad/s） */
 #define BIG_YAW_SEARCH_RELATCH_HOLD_MS 120U         /* Mode 3 停稳后等待 120 ms 再允许重锁，冲刷 30fps+推理延迟旧帧 */
 #define BIG_YAW_SPEED_MAX_RAD_S 15.0f
-/* 速度前馈增益（0.75：为载弹大惯量速度环滞后留出阻尼余量，减轻急停过冲）。 */
-#define BIG_YAW_RATE_FF_KV 0.75f
+/* 速度前馈增益（0.65：兼顾持续追随跟手度与抑制短程点动暴冲）。 */
+#define BIG_YAW_RATE_FF_KV 0.65f
 /* 手动/视觉前馈限幅，与大 Yaw 输出上限 BIG_YAW_SPEED_MAX_RAD_S 解耦。 */
 #define BIG_YAW_RATE_FF_MAX_RAD_S 12.0f
 /* 小陀螺底盘反向补偿上限（rad/s）。 */
 #define BIG_YAW_SPIN_RATE_FF_MAX_RAD_S 12.0f
 #define BIG_YAW_FF_WAKE_RATE_RAD_S 0.15f
-/* 连续软死区（12°）：|e|<=d 时有效误差为 0，超过 d 后从 0 平滑线性增长，无边界阶跃，
- * 让小 Yaw（±70°行程）充分吸收对方小陀螺切板等高频微摆，防止大 Yaw 频繁抖动。 */
-#define BIG_YAW_SOFT_DEADBAND_RAD 0.20943951f
-/* 大 Yaw 起步加速限幅（rad/s^2）：适配弹丸存放在大 Yaw 上的大惯量，同时覆盖小陀螺 3.6 rad/s^2 斜坡。 */
-#define BIG_YAW_ACCEL_MAX_RAD_S2 12.0f
-/* 大 Yaw 减速/反向刹车限幅（rad/s^2）：温和收尾兼顾干脆响应与不拍出机械回弹震荡。 */
-#define BIG_YAW_DECEL_MAX_RAD_S2 18.0f
-/* 手动/视觉速度前馈一阶低通时间常数（s），兼顾抑制松杆冲击与抑制切向抖动。 */
-#define BIG_YAW_FF_LPF_TAU_S 0.035f
+/* 连续软死区（10°）：|e|<=d 时有效误差严格为 0，超过 d 后唤醒追随，
+ * 覆盖小 Yaw 静止微偏与高频小幅摆动，防止自转与边界炸抖。 */
+#define BIG_YAW_SOFT_DEADBAND_RAD 0.17453293f
+/* 追随停跟锁死门限（7.5°）与追随基准（5.0°）错开 2.5°：到达 7.5° 时仍有推力不会卡在门口，
+ * 立即锁死后顺着斜坡自然停稳在 5.5°~6.5°，配合 220ms/3° 刹停回弹去抖彻底消除边缘自激震荡。 */
+#define BIG_YAW_FOLLOW_EXIT_DEADBAND_RAD 0.13089969f
+#define BIG_YAW_FOLLOW_REF_DEADBAND_RAD 0.08726646f
+#define BIG_YAW_FOLLOW_REBOUND_GUARD_S 0.22f
+#define BIG_YAW_FOLLOW_REBOUND_MARGIN_RAD 0.05235988f
+/* 短程二次缓坡过渡宽度（0=关闭）：实测 10° 连续软死区叠加二次缓坡会使 10°~16° 落入 DM4310 0.2~0.3 rad/s
+ * 粘滑摩擦区造成收尾顿挫；关闭缓坡并配合 9 rad/s^2 制动包络兼顾干脆收尾与大误差不超调。 */
+#define BIG_YAW_FOLLOW_SOFT_ZONE_RAD 0.0f
+/* 大 Yaw 起步加速限幅（rad/s^2）：兼顾跟手起步与平顺过静摩擦区。 */
+#define BIG_YAW_ACCEL_MAX_RAD_S2 13.0f
+/* 大 Yaw 减速/反向刹车限幅（rad/s^2）：压低实测急刹减速度，消除载弹大惯量回弹晃荡。 */
+#define BIG_YAW_DECEL_MAX_RAD_S2 13.5f
+/* 手动/视觉速度前馈一阶低通时间常数（s），滤除高频反转脉冲并柔化松杆瞬间前馈退坡。 */
+#define BIG_YAW_FF_LPF_TAU_S 0.055f
 /* 底盘实测 IMU 角加速度超前补偿（方案 2）：v_comp = -wz_imu - K_lead * alpha_imu_lpf，
  * 配合下板 2ms(500Hz) 上报，兼顾主动小陀螺变速与被动受撞击角加速度补偿。 */
 #define BIG_YAW_CHASSIS_ACCEL_LEAD_S 0.04f
@@ -73,6 +85,16 @@
 #define BIG_YAW_CHASSIS_ACCEL_MAX_RAD_S2 15.0f
 #define BIG_YAW_MOTOR_SIGN (CHASSIS_GIMBAL_YAW_SIGN * BIG_YAW_DIRECTION)
 _Static_assert(BIG_YAW_SOFT_DEADBAND_RAD >= 0.0f, "soft deadband must be non-negative");
+_Static_assert(BIG_YAW_FOLLOW_EXIT_DEADBAND_RAD >= 0.0f &&
+               BIG_YAW_FOLLOW_EXIT_DEADBAND_RAD <= BIG_YAW_SOFT_DEADBAND_RAD,
+               "follow exit deadband must be within [0, soft deadband]");
+_Static_assert(BIG_YAW_FOLLOW_REF_DEADBAND_RAD >= 0.0f &&
+               BIG_YAW_FOLLOW_REF_DEADBAND_RAD <= BIG_YAW_FOLLOW_EXIT_DEADBAND_RAD,
+               "follow ref deadband must be within [0, exit deadband]");
+_Static_assert(BIG_YAW_FOLLOW_REBOUND_GUARD_S >= 0.0f &&
+               BIG_YAW_FOLLOW_REBOUND_MARGIN_RAD >= 0.0f,
+               "rebound guard params must be non-negative");
+_Static_assert(BIG_YAW_FOLLOW_BRAKE_ACCEL_RAD_S2 >= 0.0f, "follow brake accel must be non-negative");
 _Static_assert(BIG_YAW_SEARCH_BRAKE_ACCEL_RAD_S2 >= 0.0f, "search brake accel must be non-negative");
 _Static_assert(BIG_YAW_ACCEL_MAX_RAD_S2 > 0.0f, "accel limit must be positive");
 _Static_assert(BIG_YAW_DECEL_MAX_RAD_S2 >= BIG_YAW_ACCEL_MAX_RAD_S2,

@@ -188,6 +188,8 @@ typedef struct {
 typedef struct {
     float ff_lpf_rad_s;
     float last_rate_cmd_rad_s;
+    bool follow_active;
+    float rebound_guard_s;
 } BigYawControllerState_t;
 
 typedef struct {
@@ -324,6 +326,8 @@ static void BigYawControllerReset(BigYawControllerState_t *state)
     if (state == NULL) return;
     state->ff_lpf_rad_s = 0.0f;
     state->last_rate_cmd_rad_s = 0.0f;
+    state->follow_active = false;
+    state->rebound_guard_s = 0.0f;
 }
 
 static float BigYawApplySoftDeadband(float error_rad, float deadband_rad)
@@ -350,29 +354,63 @@ static float BigYawStepControl(BigYawControllerState_t *state,
     if (!isfinite(small_rate_ff_rad_s)) small_rate_ff_rad_s = 0.0f;
     if (!isfinite(chassis_comp_rad_s)) chassis_comp_rad_s = 0.0f;
 
-    const float eff_err = use_deadband
-        ? BigYawApplySoftDeadband(angle_error_rad, BIG_YAW_SOFT_DEADBAND_RAD)
-        : angle_error_rad;
+    float eff_err = angle_error_rad;
+    if (use_deadband) {
+        const float abs_err = fabsf(angle_error_rad);
+        if (state->rebound_guard_s > 0.0f) {
+            state->rebound_guard_s = fmaxf(0.0f, state->rebound_guard_s - dt_s);
+        }
+        if (!state->follow_active) {
+            const float wake_threshold = BIG_YAW_SOFT_DEADBAND_RAD
+                + (state->rebound_guard_s > 0.0f ? BIG_YAW_FOLLOW_REBOUND_MARGIN_RAD : 0.0f);
+            if (abs_err > wake_threshold) {
+                state->follow_active = true;
+                state->rebound_guard_s = 0.0f;
+            }
+        } else if (abs_err <= BIG_YAW_FOLLOW_EXIT_DEADBAND_RAD) {
+            state->follow_active = false;
+            state->rebound_guard_s = BIG_YAW_FOLLOW_REBOUND_GUARD_S;
+        }
+        eff_err = state->follow_active
+            ? BigYawApplySoftDeadband(angle_error_rad, BIG_YAW_FOLLOW_REF_DEADBAND_RAD)
+            : 0.0f;
+    } else {
+        state->follow_active = false;
+        state->rebound_guard_s = 0.0f;
+    }
     const float kp = use_deadband ? BIG_YAW_ANGLE_KP : BIG_YAW_SEARCH_KP;
-    float p_term = kp * eff_err;
-    if (!use_deadband && BIG_YAW_SEARCH_BRAKE_ACCEL_RAD_S2 > 0.0f) {
-        const float v_brake = sqrtf(
-            2.0f * BIG_YAW_SEARCH_BRAKE_ACCEL_RAD_S2 * fabsf(eff_err));
+    const float brake_accel = use_deadband
+        ? BIG_YAW_FOLLOW_BRAKE_ACCEL_RAD_S2
+        : BIG_YAW_SEARCH_BRAKE_ACCEL_RAD_S2;
+    float soft_scale = 1.0f;
+    if (use_deadband && BIG_YAW_FOLLOW_SOFT_ZONE_RAD > 0.0f) {
+        soft_scale = Clamp(fabsf(eff_err) / BIG_YAW_FOLLOW_SOFT_ZONE_RAD, 0.0f, 1.0f);
+    }
+    float p_term = kp * eff_err * soft_scale;
+    if (brake_accel > 0.0f) {
+        const float v_brake = sqrtf(2.0f * brake_accel * fabsf(eff_err));
         p_term = Clamp(p_term, -v_brake, v_brake);
     }
 
-    const float clamped_small_ff = Clamp(
+    /* 追随模式下仅当越过死区且小 Yaw 速度与误差同号（确实继续向外甩）时才喂前馈，
+     * 死区内及折返瞬间前馈目标归零，避免高频左右点动把大 Yaw 激震。 */
+    float gated_small_ff = Clamp(
         small_rate_ff_rad_s, -BIG_YAW_RATE_FF_MAX_RAD_S, BIG_YAW_RATE_FF_MAX_RAD_S);
+    if (use_deadband && (eff_err == 0.0f || (eff_err * gated_small_ff) <= 0.0f)) {
+        gated_small_ff = 0.0f;
+    }
     if (BIG_YAW_FF_LPF_TAU_S > 0.0f) {
         const float alpha = dt_s / (BIG_YAW_FF_LPF_TAU_S + dt_s);
-        state->ff_lpf_rad_s += alpha * (clamped_small_ff - state->ff_lpf_rad_s);
+        state->ff_lpf_rad_s += alpha * (gated_small_ff - state->ff_lpf_rad_s);
     } else {
-        state->ff_lpf_rad_s = clamped_small_ff;
+        state->ff_lpf_rad_s = gated_small_ff;
     }
 
     const float clamped_chassis_ff = Clamp(
         chassis_comp_rad_s, -BIG_YAW_SPIN_RATE_FF_MAX_RAD_S, BIG_YAW_SPIN_RATE_FF_MAX_RAD_S);
-    const float ff_term = BIG_YAW_RATE_FF_KV * state->ff_lpf_rad_s + clamped_chassis_ff;
+    /* 小 Yaw 速度前馈在短程缓坡内按线性过渡，避免平方衰减把刚出死区的前馈过度压死；底盘补偿不衰减。 */
+    const float scaled_small_ff = state->ff_lpf_rad_s * soft_scale;
+    const float ff_term = BIG_YAW_RATE_FF_KV * scaled_small_ff + clamped_chassis_ff;
     const float raw_rate = p_term + ff_term;
     const float target_rate = Clamp(
         raw_rate, -BIG_YAW_SPEED_MAX_RAD_S, BIG_YAW_SPEED_MAX_RAD_S);

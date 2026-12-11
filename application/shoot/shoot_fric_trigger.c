@@ -83,6 +83,33 @@ static int16_t ShootClampCurrent(fp32 current, fp32 limit)
     return (int16_t)current;
 }
 
+#if SHOOT_DIAG_LOG
+/* RTT 的 SEGGER_RTT_vprintf 不依赖 %f，统一用 0.1 精度整型拆位格式化。 */
+static int32_t ShootFloatToTenths(fp32 value)
+{
+    const fp32 scaled = value * 10.0f;
+    return (int32_t)(scaled >= 0.0f ? (scaled + 0.5f) : (scaled - 0.5f));
+}
+
+static int32_t ShootRadToDeciDeg(fp32 rad)
+{
+    return ShootFloatToTenths(rad * (180.0f / SHOOT_PI));
+}
+
+static void ShootFormatTenths(int32_t tenths, const char **sign_out,
+                              long *whole_out, long *frac_out)
+{
+    int64_t abs_val = tenths;
+    *sign_out = "";
+    if (abs_val < 0) {
+        *sign_out = "-";
+        abs_val = -abs_val;
+    }
+    *whole_out = (long)(abs_val / 10);
+    *frac_out = (long)(abs_val % 10);
+}
+#endif
+
 static fp32 ShootFrequencyToTriggerSpeed(fp32 bullet_frequency)
 {
     if (bullet_frequency < 0.0f) bullet_frequency = 0.0f;
@@ -398,24 +425,55 @@ void ShootObserver(void)
     SHOOT.feedback.trigger_speed = SHOOT.trigger_motor.fdb.vel;
 
     if (TRIGGER_MOTOR_TYPE == DJI_M2006) {
-        if (!SHOOT.runtime.trigger_ecd_initialized) {
+        if (SHOOT.trigger_motor.offline) {
+            SHOOT.runtime.trigger_was_offline = true;
+        } else if (!SHOOT.runtime.trigger_ecd_initialized) {
             SHOOT.runtime.last_ecd = SHOOT.trigger_motor.fdb.ecd;
             SHOOT.runtime.trigger_ecd_initialized = true;
+            SHOOT.runtime.trigger_was_offline = false;
+            SHOOT.runtime.trigger_total_ecd = 0;
+            SHOOT.feedback.trigger_total_angle = 0.0f;
+            SHOOT.feedback.trigger_bullets = 0.0f;
+            SHOOT.feedback.trigger_angle =
+                (SHOOT.runtime.ecd_count * ECD_RANGE + SHOOT.trigger_motor.fdb.ecd)
+                * MOTOR_ECD_TO_ANGLE;
+        } else if (SHOOT.runtime.trigger_was_offline) {
+            /* 电机掉线重连首帧重新对齐编码器基准，保持累计角度连续不跳变。 */
+            SHOOT.runtime.last_ecd = SHOOT.trigger_motor.fdb.ecd;
+            SHOOT.runtime.trigger_was_offline = false;
+            SHOOT.feedback.trigger_angle =
+                (SHOOT.runtime.ecd_count * ECD_RANGE + SHOOT.trigger_motor.fdb.ecd)
+                * MOTOR_ECD_TO_ANGLE;
+        } else {
+            const int32_t ecd_delta =
+                (int32_t)SHOOT.trigger_motor.fdb.ecd - SHOOT.runtime.last_ecd;
+            int32_t step_ecd = ecd_delta;
+            if (ecd_delta > HALF_ECD_RANGE) {
+                SHOOT.runtime.ecd_count--;
+                step_ecd -= (ECD_RANGE + 1);
+            } else if (ecd_delta < -HALF_ECD_RANGE) {
+                SHOOT.runtime.ecd_count++;
+                step_ecd += (ECD_RANGE + 1);
+            }
+
+            if (SHOOT.runtime.ecd_count >= FULL_COUNT)
+                SHOOT.runtime.ecd_count = -(FULL_COUNT - 1);
+            else if (SHOOT.runtime.ecd_count <= -FULL_COUNT)
+                SHOOT.runtime.ecd_count = FULL_COUNT - 1;
+
+            SHOOT.runtime.trigger_total_ecd += (int64_t)step_ecd;
+            SHOOT.feedback.trigger_total_angle =
+                (fp32)SHOOT.runtime.trigger_total_ecd * MOTOR_ECD_TO_ANGLE;
+            SHOOT.feedback.trigger_bullets =
+                SHOOT.feedback.trigger_total_angle
+                * (fp32)SHOOT.config.bullet_num
+                * SHOOT.config.trigger_external_ratio
+                / (2.0f * SHOOT_PI);
+            SHOOT.feedback.trigger_angle =
+                (SHOOT.runtime.ecd_count * ECD_RANGE + SHOOT.trigger_motor.fdb.ecd)
+                * MOTOR_ECD_TO_ANGLE;
+            SHOOT.runtime.last_ecd = SHOOT.trigger_motor.fdb.ecd;
         }
-        const int32_t ecd_delta =
-            (int32_t)SHOOT.trigger_motor.fdb.ecd - SHOOT.runtime.last_ecd;
-        if (ecd_delta > HALF_ECD_RANGE) SHOOT.runtime.ecd_count--;
-        else if (ecd_delta < -HALF_ECD_RANGE) SHOOT.runtime.ecd_count++;
-
-        if (SHOOT.runtime.ecd_count >= FULL_COUNT)
-            SHOOT.runtime.ecd_count = -(FULL_COUNT - 1);
-        else if (SHOOT.runtime.ecd_count <= -FULL_COUNT)
-            SHOOT.runtime.ecd_count = FULL_COUNT - 1;
-
-        SHOOT.feedback.trigger_angle =
-            (SHOOT.runtime.ecd_count * ECD_RANGE + SHOOT.trigger_motor.fdb.ecd)
-            * MOTOR_ECD_TO_ANGLE;
-        SHOOT.runtime.last_ecd = SHOOT.trigger_motor.fdb.ecd;
     } else if (TRIGGER_MOTOR_TYPE == DM_4310) {
         SHOOT.feedback.trigger_angle = theta_format(SHOOT.trigger_motor.fdb.pos);
     }
@@ -593,15 +651,44 @@ void ShootReference(void)
                 const fp32 direction = TRIGGER_MOTOR_TYPE == DM_4310 ? -1.0f : 1.0f;
                 SHOOT.reference.trigger_angle =
                     theta_format(SHOOT.feedback.trigger_angle + direction * step);
+                SHOOT.runtime.single_start_total_angle = SHOOT.feedback.trigger_total_angle;
                 SHOOT.runtime.single_active = true;
             }
 
             const fp32 error = theta_format(
                 SHOOT.reference.trigger_angle - SHOOT.feedback.trigger_angle);
             if (fabsf(error) <= SHOOT.config.single_tolerance) {
+                SHOOT.feedback.last_single_angle =
+                    SHOOT.feedback.trigger_total_angle - SHOOT.runtime.single_start_total_angle;
                 SHOOT.runtime.single_active = false;
                 SHOOT.runtime.request = SHOOT_REQUEST_STOP;
                 SHOOT.reference.trigger_speed = 0.0f;
+#if SHOOT_DIAG_LOG
+                {
+                    const char *total_sign = "";
+                    const char *single_sign = "";
+                    const char *bul_sign = "";
+                    long total_whole = 0;
+                    long total_frac = 0;
+                    long single_whole = 0;
+                    long single_frac = 0;
+                    long bul_whole = 0;
+                    long bul_frac = 0;
+                    ShootFormatTenths(
+                        ShootRadToDeciDeg(SHOOT.feedback.trigger_total_angle),
+                        &total_sign, &total_whole, &total_frac);
+                    ShootFormatTenths(
+                        ShootRadToDeciDeg(SHOOT.feedback.last_single_angle),
+                        &single_sign, &single_whole, &single_frac);
+                    ShootFormatTenths(
+                        ShootFloatToTenths(SHOOT.feedback.trigger_bullets),
+                        &bul_sign, &bul_whole, &bul_frac);
+                    LOGINFO("[shoot] single ang=%s%ld.%01ld/%s%ld.%01lddeg bul=%s%ld.%01ld",
+                            total_sign, total_whole, total_frac,
+                            single_sign, single_whole, single_frac,
+                            bul_sign, bul_whole, bul_frac);
+                }
+#endif
             }
             break;
         }
@@ -685,8 +772,26 @@ void ShootSendCmd(void)
         static uint32_t last_log_ms;
         const uint32_t now = HAL_GetTick();
         if ((uint32_t)(now - last_log_ms) >= 1000U) {
+            const char *total_sign = "";
+            const char *single_sign = "";
+            const char *bul_sign = "";
+            long total_whole = 0;
+            long total_frac = 0;
+            long single_whole = 0;
+            long single_frac = 0;
+            long bul_whole = 0;
+            long bul_frac = 0;
             last_log_ms = now;
-            LOGINFO("[shoot] en=%u arm=%u spd=%u ref=%ld/%ld fdb=%ld/%ld cur=%d/%d trig=%ld/%d jam=%u",
+            ShootFormatTenths(
+                ShootRadToDeciDeg(SHOOT.feedback.trigger_total_angle),
+                &total_sign, &total_whole, &total_frac);
+            ShootFormatTenths(
+                ShootRadToDeciDeg(SHOOT.feedback.last_single_angle),
+                &single_sign, &single_whole, &single_frac);
+            ShootFormatTenths(
+                ShootFloatToTenths(SHOOT.feedback.trigger_bullets),
+                &bul_sign, &bul_whole, &bul_frac);
+            LOGINFO("[shoot] en=%u arm=%u spd=%u ref=%ld/%ld fdb=%ld/%ld cur=%d/%d trig=%ld/%d jam=%u ang=%s%ld.%01ld/%s%ld.%01lddeg bul=%s%ld.%01ld",
                     (unsigned)SHOOT.runtime.enabled,
                     (unsigned)SHOOT.runtime.armed,
                     (unsigned)SHOOT.runtime.fric_at_speed,
@@ -698,7 +803,10 @@ void ShootSendCmd(void)
                     (int)SHOOT.output.fric_current_left,
                     (long)SHOOT.feedback.trigger_speed,
                     (int)SHOOT.output.trigger_current,
-                    (unsigned)SHOOT.runtime.jam_state);
+                    (unsigned)SHOOT.runtime.jam_state,
+                    total_sign, total_whole, total_frac,
+                    single_sign, single_whole, single_frac,
+                    bul_sign, bul_whole, bul_frac);
         }
     }
 #endif

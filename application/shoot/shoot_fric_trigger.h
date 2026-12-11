@@ -6,6 +6,7 @@
 #if (SHOOT_TYPE == SHOOT_FRIC_TRIGGER)
 
 #include <stdbool.h>
+#include <stdint.h>
 
 #include "motor.h"
 #include "pid.h"
@@ -44,6 +45,9 @@ typedef enum {
 
 typedef struct {
     fp32 trigger_angle;
+    fp32 trigger_total_angle;
+    fp32 last_single_angle;
+    fp32 trigger_bullets;
     fp32 trigger_speed;
     fp32 fric_speed_left;
     fp32 fric_speed_right;
@@ -81,6 +85,7 @@ typedef struct {
     bool single_active;
     bool mouse_left_last;
     bool trigger_ecd_initialized;
+    bool trigger_was_offline;
     bool block_tracking;
     bool healthy_tracking;
     ShootRequest_e request;
@@ -92,6 +97,7 @@ typedef struct {
     uint16_t mouse_hold_time;
     int16_t last_ecd;
     int16_t ecd_count;
+    int64_t trigger_total_ecd;
     uint16_t heat_limit;
     uint16_t heat;
     uint32_t block_started_ms;
@@ -101,6 +107,7 @@ typedef struct {
     uint32_t jam_count;
     fp32 backoff_start_angle;
     fp32 backoff_target_angle;
+    fp32 single_start_total_angle;
     fp32 block_origin_angle;
     fp32 block_min_delta;
     fp32 block_max_delta;
