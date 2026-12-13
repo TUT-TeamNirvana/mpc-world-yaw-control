@@ -243,7 +243,7 @@
 #define GIMBAL_DIRECT_PITCH_MODE (LINGZU_MODE_MOTION)
 
 // Raw EL05 encoder angle at the calibrated Pitch zero.
-#define GIMBAL_EL05_PITCH_ZERO_RAD (2.215f)
+#define GIMBAL_EL05_PITCH_ZERO_RAD (5.915f)
 
 //physical parameters ---------------------
 /* 2026-11-29 pitch_lim 手拨标定（zero=2.215）：
@@ -275,7 +275,7 @@
 #define DOUBLE_YAW_SMALL_CAN 1U
 #define DOUBLE_YAW_SMALL_ID 4U
 #define DOUBLE_YAW_SMALL_DIRECTION 1
-#define DOUBLE_YAW_SMALL_MID_ECD 7661U
+#define DOUBLE_YAW_SMALL_MID_ECD 7652U
 #define DOUBLE_YAW_SMALL_LIMIT_RAD 1.22173048f  // +/-70 deg
 #define DOUBLE_YAW_CONTROL_PERIOD_MS 2U
 #define DOUBLE_YAW_CONTROL_MAX_GAP_MS 20U
