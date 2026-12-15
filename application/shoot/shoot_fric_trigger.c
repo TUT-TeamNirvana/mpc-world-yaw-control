@@ -26,10 +26,10 @@
 
 #define SHOOT_SINGLE_HOLD_TIME_MS 180U
 
-/* M2006 + C610 退弹保护：速度环限幅 10000，反馈转矩电流 |curr|>9600 且编码器堵转停滞持续确认后反转退 1 格。 */
+/* M2006 + C610 退弹保护：速度环限幅 10000，反馈转矩电流 |curr|>8000 且低速堵转持续确认后反转退 1 格。 */
 #define SHOOT_JAM_MIN_TARGET_SPEED     (500.0f * 2.0f * SHOOT_PI / 60.0f)
 #define SHOOT_JAM_LOW_SPEED            (120.0f * 2.0f * SHOOT_PI / 60.0f)
-#define SHOOT_JAM_LOAD_RAW             9600.0f
+#define SHOOT_JAM_LOAD_RAW             8000.0f
 #define SHOOT_JAM_START_GRACE_MS       120U
 #define SHOOT_JAM_CONFIRM_MS           180U
 #define SHOOT_JAM_MAX_MOTION_RAD       \
@@ -543,14 +543,16 @@ void ShootHandleException(void)
     const fp32 target_magnitude = fabsf(target_speed);
     const fp32 target_direction = target_speed >= 0.0f ? 1.0f : -1.0f;
     const bool feedback_fresh = !SHOOT.trigger_motor.offline;
-    const bool m2006_over_current = TRIGGER_MOTOR_TYPE == DJI_M2006
-                                    && fabsf(SHOOT.trigger_motor.fdb.curr)
-                                           > SHOOT_JAM_LOAD_RAW;
+    const bool m2006_stalled = TRIGGER_MOTOR_TYPE == DJI_M2006
+                               && fabsf(SHOOT.trigger_motor.fdb.curr)
+                                      > SHOOT_JAM_LOAD_RAW
+                               && fabsf(SHOOT.feedback.trigger_speed)
+                                      <= SHOOT_JAM_LOW_SPEED;
     const bool jam_candidate = forward_loading && feedback_fresh
                                && target_magnitude >= SHOOT_JAM_MIN_TARGET_SPEED
                                && (uint32_t)(now - SHOOT.runtime.load_phase_started_ms)
                                       >= SHOOT_JAM_START_GRACE_MS
-                               && (m2006_over_current
+                               && (m2006_stalled
                                    || (TRIGGER_MOTOR_TYPE != DJI_M2006
                                        && fabsf(SHOOT.feedback.trigger_speed)
                                               <= SHOOT_JAM_LOW_SPEED));
