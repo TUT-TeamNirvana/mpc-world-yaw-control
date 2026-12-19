@@ -25,6 +25,11 @@
 #endif
 
 #define SHOOT_SINGLE_HOLD_TIME_MS 180U
+#define SHOOT_WHEEL_FIRE_THRESHOLD 400 /* DT7 左上滚轮 ch[4] 手动连发阈值（满量程 ±660） */
+/* 连发正常停火（如视觉短窗口或失联）收尾对齐参数：
+ * 本次窗口不足 1 格保底送完 1 颗；已发 >=1 颗时过 5° 才补齐当前槽位，最长 250ms 兜底。 */
+#define SHOOT_FINISH_SLOT_DEADBAND_RAD (5.0f * SHOOT_PI / 180.0f)
+#define SHOOT_FINISH_SLOT_TIMEOUT_MS   250U
 
 /* M2006 + C610 退弹保护：速度环限幅 10000，反馈转矩电流 |curr|>8000 且低速堵转持续确认后反转退 1 格。 */
 #define SHOOT_JAM_MIN_TARGET_SPEED     (500.0f * 2.0f * SHOOT_PI / 60.0f)
@@ -307,6 +312,39 @@ void ShootStop(void)
 {
     SHOOT.runtime.request = SHOOT_REQUEST_STOP;
     SHOOT.runtime.single_active = false;
+    SHOOT.runtime.finish_slot_active = false;
+}
+
+fp32 ShootComputeFinishSlotDelta(fp32 signed_total_angle_rad,
+                                 fp32 signed_advanced_rad,
+                                 uint8_t bullet_num,
+                                 fp32 external_ratio,
+                                 fp32 deadband_rad,
+                                 fp32 tolerance_rad)
+{
+    if (!isfinite(signed_total_angle_rad) || !isfinite(signed_advanced_rad) ||
+        bullet_num == 0U ||
+        !isfinite(external_ratio) || external_ratio <= 0.0f ||
+        !isfinite(deadband_rad) || deadband_rad < 0.0f ||
+        !isfinite(tolerance_rad) || tolerance_rad < 0.0f) {
+        return 0.0f;
+    }
+    const fp32 step = 2.0f * SHOOT_PI / ((fp32)bullet_num * external_ratio);
+    if (!isfinite(step) || step <= tolerance_rad) return 0.0f;
+
+    /* 短窗口保底：本次开火窗口尚未完整推出 1 颗弹时，补齐剩余角度确保至少发出一枚。 */
+    const fp32 advanced = signed_advanced_rad > 0.0f ? signed_advanced_rad : 0.0f;
+    if (advanced < step - tolerance_rad) {
+        return step - advanced;
+    }
+
+    fp32 rem = fmodf(signed_total_angle_rad, step);
+    if (rem < 0.0f) rem += step;
+    if (rem <= deadband_rad) return 0.0f;
+
+    const fp32 delta = step - rem;
+    if (delta <= tolerance_rad) return 0.0f;
+    return delta;
 }
 
 const Shoot_s *ShootGetState(void)
@@ -399,8 +437,13 @@ void ShootSetMode(void)
             SHOOT.runtime.mouse_hold_time = 0U;
         }
 
+        /* 左上武装后支持：鼠标左键长按连发 或 DT7 左上滚轮 |ch[4]|>400 手动连发测试。 */
+        const bool rc_wheel_fire = SHOOT.rc != NULL &&
+            (SHOOT.rc->rc.ch[4] > SHOOT_WHEEL_FIRE_THRESHOLD ||
+             SHOOT.rc->rc.ch[4] < -SHOOT_WHEEL_FIRE_THRESHOLD);
         const bool manual_continuous =
-            mouse_left && SHOOT.runtime.mouse_hold_time >= SHOOT_SINGLE_HOLD_TIME_MS;
+            (mouse_left && SHOOT.runtime.mouse_hold_time >= SHOOT_SINGLE_HOLD_TIME_MS) ||
+            rc_wheel_fire;
         /* Armor detected by vision protocol -> directly run continuous shoot. */
         const bool auto_continuous = visual_fire;
         ShootRequestContinuous(manual_continuous || auto_continuous);
@@ -614,13 +657,56 @@ void ShootHandleException(void)
     const bool can_load = SHOOT.runtime.enabled && SHOOT.runtime.armed
                           && SHOOT.runtime.fric_at_speed
                           && SHOOT.runtime.heat_allowed;
+    const LoadMode_e prev_mode = SHOOT.runtime.mode;
+    const bool was_finish_slot = SHOOT.runtime.finish_slot_active;
     const bool was_forward_loading = forward_loading;
+
+    if (SHOOT.runtime.finish_slot_active) {
+        if (!can_load || SHOOT.runtime.request != SHOOT_REQUEST_SINGLE) {
+            SHOOT.runtime.finish_slot_active = false;
+        } else if ((uint32_t)(now - SHOOT.runtime.finish_slot_started_ms)
+                   >= SHOOT_FINISH_SLOT_TIMEOUT_MS) {
+            ShootStop();
+        }
+    }
+
     if (!can_load) {
+        SHOOT.runtime.finish_slot_active = false;
+        SHOOT.runtime.single_active = false;
         SHOOT.runtime.mode = LOAD_STOP;
     } else if (SHOOT.runtime.request == SHOOT_REQUEST_SINGLE) {
         SHOOT.runtime.mode = LOAD_SINGLE;
     } else if (SHOOT.runtime.request == SHOOT_REQUEST_CONTINUOUS) {
+        if (prev_mode != LOAD_CONTINUOUS && !was_finish_slot) {
+            SHOOT.runtime.continuous_start_total_angle = SHOOT.feedback.trigger_total_angle;
+        }
+        SHOOT.runtime.finish_slot_active = false;
         SHOOT.runtime.mode = LOAD_CONTINUOUS;
+    } else if (prev_mode == LOAD_CONTINUOUS &&
+               SHOOT.runtime.jam_state == SHOOT_JAM_NORMAL) {
+        /* 视觉短窗口切回 AIM 或失联时：不足 1 格保底送完 1 颗，已发 >=1 颗按死区对齐槽位。 */
+        const fp32 direction = TRIGGER_MOTOR_TYPE == DM_4310 ? -1.0f : 1.0f;
+        const fp32 signed_advanced = direction *
+            (SHOOT.feedback.trigger_total_angle - SHOOT.runtime.continuous_start_total_angle);
+        const fp32 finish_delta = ShootComputeFinishSlotDelta(
+            direction * SHOOT.feedback.trigger_total_angle,
+            signed_advanced,
+            SHOOT.config.bullet_num,
+            SHOOT.config.trigger_external_ratio,
+            SHOOT_FINISH_SLOT_DEADBAND_RAD,
+            SHOOT.config.single_tolerance);
+        if (finish_delta > 0.0f) {
+            SHOOT.reference.trigger_angle =
+                theta_format(SHOOT.feedback.trigger_angle + direction * finish_delta);
+            SHOOT.runtime.single_start_total_angle = SHOOT.feedback.trigger_total_angle;
+            SHOOT.runtime.single_active = true;
+            SHOOT.runtime.finish_slot_active = true;
+            SHOOT.runtime.finish_slot_started_ms = now;
+            SHOOT.runtime.request = SHOOT_REQUEST_SINGLE;
+            SHOOT.runtime.mode = LOAD_SINGLE;
+        } else {
+            SHOOT.runtime.mode = LOAD_STOP;
+        }
     } else {
         SHOOT.runtime.mode = LOAD_STOP;
     }
@@ -663,6 +749,7 @@ void ShootReference(void)
                 SHOOT.feedback.last_single_angle =
                     SHOOT.feedback.trigger_total_angle - SHOOT.runtime.single_start_total_angle;
                 SHOOT.runtime.single_active = false;
+                SHOOT.runtime.finish_slot_active = false;
                 SHOOT.runtime.request = SHOOT_REQUEST_STOP;
                 SHOOT.reference.trigger_speed = 0.0f;
 #if SHOOT_DIAG_LOG

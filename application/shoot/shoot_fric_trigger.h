@@ -83,6 +83,7 @@ typedef struct {
     bool referee_online;
     bool referee_seen;
     bool single_active;
+    bool finish_slot_active;
     bool mouse_left_last;
     bool trigger_ecd_initialized;
     bool trigger_was_offline;
@@ -102,12 +103,14 @@ typedef struct {
     uint16_t heat;
     uint32_t block_started_ms;
     uint32_t load_phase_started_ms;
+    uint32_t finish_slot_started_ms;
     uint32_t jam_phase_started_ms;
     uint32_t healthy_started_ms;
     uint32_t jam_count;
     fp32 backoff_start_angle;
     fp32 backoff_target_angle;
     fp32 single_start_total_angle;
+    fp32 continuous_start_total_angle;
     fp32 block_origin_angle;
     fp32 block_min_delta;
     fp32 block_max_delta;
@@ -145,6 +148,14 @@ void ShootRequestSingle(void);
 void ShootRequestContinuous(bool enable);
 void ShootStop(void);
 const Shoot_s *ShootGetState(void);
+/* 计算连发正常停止后补齐到下一个完整弹槽边界的剩余角度 (rad)；
+ * 若本次开火窗口推进不足 1 格，则保底补齐至完整发出 1 颗弹；已发出 >=1 颗时按死区收尾。 */
+fp32 ShootComputeFinishSlotDelta(fp32 signed_total_angle_rad,
+                                 fp32 signed_advanced_rad,
+                                 uint8_t bullet_num,
+                                 fp32 external_ratio,
+                                 fp32 deadband_rad,
+                                 fp32 tolerance_rad);
 
 #endif
 #endif
