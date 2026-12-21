@@ -35,7 +35,8 @@
 #define BIG_YAW_REDUCTION_RATIO 10.0f
 #define BIG_YAW_DRIVER_VMAX_RAD_S 30.0f
 #define BIG_YAW_DIRECTION 1
-#define BIG_YAW_MECHANICAL_ZERO_XOUT_RAD (0.1142520905f)
+/* 2026-12-21 live RTT zero calibration: old 0.114252 + 1.559 rad (rel=-1743mrad, enc=+184mrad) */
+#define BIG_YAW_MECHANICAL_ZERO_XOUT_RAD (1.6732520905f)
 
 /* 上板直控 CAN2 大 Yaw（DM-J4310 速度模式）：
  * - 追随模式直接以小 Yaw 编码器角为误差，经单处连续软死区后做比例控制；
