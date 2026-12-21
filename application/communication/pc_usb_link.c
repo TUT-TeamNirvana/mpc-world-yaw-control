@@ -18,6 +18,7 @@ volatile PcUsbDebug g_pc_usb_debug;
 
 static uint8_t rx_queue[PC_USB_RX_CAPACITY];
 static uint32_t rx_time[PC_USB_RX_CAPACITY];
+static uint64_t rx_mono_us[PC_USB_RX_CAPACITY];
 static volatile uint16_t write_pos, read_pos;
 static volatile bool ready, reset_requested, nav_session_reset_requested;
 static volatile bool host_clock_synced;
@@ -73,9 +74,6 @@ void PcUsbClearHostClockSync(void)
     __disable_irq();
     host_clock_synced = false;
     host_clock_offset_ns = 0;
-    published.nav_valid = false;
-    published.nav_vx = 0.0f;
-    published.nav_vy = 0.0f;
     published.nav_clock_synced = false;
     __set_PRIMASK(mask);
 }
@@ -102,10 +100,12 @@ void PcUsbReceiveISR(const uint8_t *bytes, uint32_t len)
         return;
     }
     const uint32_t now = HAL_GetTick();
+    const uint64_t received_us = DWT_GetTimeline_us();
     uint16_t write = write_pos;
     for (uint32_t i = 0; i < len; ++i) {
         rx_queue[write] = bytes[i];
         rx_time[write] = now;
+        rx_mono_us[write] = received_us;
         write = (write + 1U) % PC_USB_RX_CAPACITY;
     }
     __DMB();
@@ -113,7 +113,11 @@ void PcUsbReceiveISR(const uint8_t *bytes, uint32_t len)
     g_pc_usb_debug.rx_bytes += len;
 }
 
-void PcUsbDisconnectISR(void) { reset_requested = true; }
+void PcUsbDisconnectISR(void)
+{
+    reset_requested = true;
+    PcUsbResetNavSession();
+}
 void PcUsbRearmErrorISR(void) { ++g_pc_usb_debug.rx_rearm_errors; }
 void PcUsbLineCodingISR(uint32_t baud) { g_pc_usb_debug.line_baud = baud; }
 
@@ -155,6 +159,7 @@ void PcUsbRead(PcUsbSnapshot *out)
     const uint32_t mask = __get_PRIMASK();
     __disable_irq();
     *out = published;
+    if (nav_session_reset_requested) out->nav_valid = false;
     if (reset_requested) memset(out, 0, sizeof(*out));
     __set_PRIMASK(mask);
 
@@ -171,9 +176,7 @@ void PcUsbRead(PcUsbSnapshot *out)
         out->command_valid = PcUsbCommandAccepted(out->command.mode);
     }
     out->nav_clock_synced = (host_ns != 0ULL);
-    if (!out->nav_valid || host_ns == 0ULL ||
-        host_ns >= out->nav_expires_ns ||
-        mono_us >= out->nav_local_deadline_us) {
+    if (!out->nav_valid || mono_us >= out->nav_local_deadline_us) {
         out->nav_valid = false;
         out->nav_vx = 0.0f;
         out->nav_vy = 0.0f;
@@ -195,11 +198,8 @@ int PcUsbReadNavVelocity(float *vx_gimbal, float *vy_gimbal)
     __set_PRIMASK(mask);
 
     const uint64_t mono_us = DWT_GetTimeline_us();
-    const uint64_t host_ns = PcUsbReadHostTimeNs(mono_us);
     const bool expired =
-        resetting || !snap.nav_valid || host_ns == 0ULL ||
-        host_ns >= snap.nav_expires_ns ||
-        mono_us >= snap.nav_local_deadline_us;
+        resetting || !snap.nav_valid || mono_us >= snap.nav_local_deadline_us;
     if (expired) {
         if (pending_revoke) {
             const uint32_t lat =
@@ -236,26 +236,30 @@ void PcUsbSetState(const SpGimbalState *new_state)
 void PcUsbTaskStep(void)
 {
     if (!ready) return;
-    if (reset_requested) {
+    if (reset_requested || nav_session_reset_requested) {
         const uint32_t mask = __get_PRIMASK();
         __disable_irq();
+        /* 先丢弃共用队列和半帧。仅断开重连或明确的新会话允许序号回退。 */
         read_pos = write_pos;
-        SpVisionParserInit(&vision_parser);
-        nv1_reset_session(&nv1_rx);
-        memset(&published, 0, sizeof(published));
-        state_ready = false;
-        reset_requested = false;
-        nav_session_reset_requested = false;
-        __set_PRIMASK(mask);
-    } else if (nav_session_reset_requested) {
-        const uint32_t mask = __get_PRIMASK();
-        __disable_irq();
-        nv1_reset_session(&nv1_rx);
+        if (nav_session_reset_requested) {
+            nv1_reset_session(&nv1_rx);
+            published.nav_seq = 0U;
+        } else {
+            nv1_rx.used = 0U;
+            nv1_revoke_active(&nv1_rx);
+        }
+        if (reset_requested) {
+            SpVisionParserInit(&vision_parser);
+            memset(&published, 0, sizeof(published));
+            state_ready = false;
+        }
         published.nav_valid = false;
         published.nav_vx = 0.0f;
         published.nav_vy = 0.0f;
         published.nav_expires_ns = 0ULL;
         published.nav_local_deadline_us = 0ULL;
+        revoke_latency_pending = false;
+        reset_requested = false;
         nav_session_reset_requested = false;
         __set_PRIMASK(mask);
     }
@@ -269,15 +273,15 @@ void PcUsbTaskStep(void)
         __DMB();
         const uint8_t byte = rx_queue[read];
         const uint32_t received = rx_time[read];
+        const uint64_t received_us = rx_mono_us[read];
         __DMB();
         read_pos = (read + 1U) % PC_USB_RX_CAPACITY;
         current_sp_rx_ms = received;
         const uint64_t mono_us = DWT_GetTimeline_us();
-        const uint64_t host_ns = PcUsbReadHostTimeNs(mono_us);
         const bool active_before = nv1_rx.active;
-        (void)nv1_feed(&nv1_rx, byte, host_ns, mono_us, OnSp37Frame);
+        (void)nv1_feed(&nv1_rx, byte, received_us, mono_us, OnSp37Frame);
         if (active_before && !nv1_rx.active) {
-            rx_revoke_us = mono_us;
+            rx_revoke_us = received_us;
         }
     }
 
@@ -286,7 +290,7 @@ void PcUsbTaskStep(void)
     const uint64_t now_host_ns = PcUsbReadHostTimeNs(now_mono_us);
     float nv_vx = 0.0f, nv_vy = 0.0f;
     const bool nv_valid =
-        (nv1_velocity(&nv1_rx, now_host_ns, now_mono_us, &nv_vx, &nv_vy) != 0);
+        (nv1_velocity(&nv1_rx, now_mono_us, &nv_vx, &nv_vy) != 0);
     if (was_nav_active && !nv_valid) {
         const uint64_t trig_us =
             rx_revoke_us != 0ULL ? rx_revoke_us :

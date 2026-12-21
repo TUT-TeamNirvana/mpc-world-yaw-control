@@ -37,6 +37,7 @@ static void DropBytes(Nv1Receiver *rx, size_t count)
         return;
     }
     rx->used -= count;
+    memmove(rx->received_us, rx->received_us + count, rx->used * sizeof(rx->received_us[0]));
     memmove(rx->buf, rx->buf + count, rx->used);
 }
 
@@ -73,6 +74,7 @@ void nv1_reset_session(Nv1Receiver *rx)
     if (rx == NULL) return;
     rx->used = 0U;
     rx->has_seq = false;
+    rx->last_valid_seq = 0U;
     rx->last_seq = 0U;
     rx->last_stamp_ns = 0ULL;
     rx->active = false;
@@ -99,7 +101,7 @@ static bool SequenceIsNewer(uint32_t seq, uint32_t last_seq)
 }
 
 static int HandleNv1Frame(Nv1Receiver *rx, const uint8_t frame[NV1_FRAME_BYTES],
-                          uint64_t host_ns, uint64_t mono_us)
+                          uint64_t received_us, uint64_t mono_us)
 {
     Nv1Command cmd;
     cmd.version = frame[2];
@@ -148,10 +150,11 @@ static int HandleNv1Frame(Nv1Receiver *rx, const uint8_t frame[NV1_FRAME_BYTES],
         }
     }
 
+    /* 过期帧也推进序号基线，防止重发同一帧获得新期限。 */
+    rx->has_seq = true;
+    rx->last_seq = cmd.sequence;
+    rx->last_stamp_ns = cmd.stamp_ns;
     if (cmd.valid == 0U) {
-        rx->has_seq = true;
-        rx->last_seq = cmd.sequence;
-        rx->last_stamp_ns = cmd.stamp_ns;
         rx->last_valid_seq = cmd.sequence;
         ++rx->nv_frames;
         ++rx->nv_revoke_frames;
@@ -159,34 +162,32 @@ static int HandleNv1Frame(Nv1Receiver *rx, const uint8_t frame[NV1_FRAME_BYTES],
         return 1;
     }
 
-    /* 有效速度必须同时满足时钟已同步且 stamp_ns <= host_ns < expires_ns。 */
-    if (host_ns == 0ULL || host_ns < cmd.stamp_ns || host_ns >= cmd.expires_ns) {
+    /* 只使用发送端时间差，向下取整到微秒，不补偿排队耗时。 */
+    const uint64_t ttl_us = (cmd.expires_ns - cmd.stamp_ns) / 1000ULL;
+    const uint64_t deadline_us = received_us + ttl_us;
+    if (received_us > mono_us || mono_us >= deadline_us) {
         ++rx->nv_rejected;
-        if (host_ns == 0ULL) nv1_revoke_active(rx);
+        nv1_revoke_active(rx);
         return -1;
     }
-
-    const uint64_t remaining_us = (cmd.expires_ns - host_ns) / 1000ULL;
-    rx->has_seq = true;
-    rx->last_seq = cmd.sequence;
-    rx->last_stamp_ns = cmd.stamp_ns;
     rx->last_valid_seq = cmd.sequence;
     rx->active = true;
     rx->active_expires_ns = cmd.expires_ns;
-    rx->active_local_deadline_us = mono_us + remaining_us;
+    rx->active_local_deadline_us = deadline_us;
     rx->active_vx = cmd.vx;
     rx->active_vy = cmd.vy;
     ++rx->nv_frames;
     return 1;
 }
 
-int nv1_feed(Nv1Receiver *rx, uint8_t byte, uint64_t host_ns, uint64_t mono_us,
+int nv1_feed(Nv1Receiver *rx, uint8_t byte, uint64_t received_us, uint64_t mono_us,
              Nv1VisionHandler on_sp37)
 {
     if (rx == NULL) return -1;
     if (rx->used >= sizeof(rx->buf)) {
         DropBytes(rx, 1U);
     }
+    rx->received_us[rx->used] = received_us;
     rx->buf[rx->used++] = byte;
 
     bool saw_error = false;
@@ -222,8 +223,9 @@ int nv1_feed(Nv1Receiver *rx, uint8_t byte, uint64_t host_ns, uint64_t mono_us,
             }
             uint8_t nv_frame[NV1_FRAME_BYTES];
             memcpy(nv_frame, rx->buf, NV1_FRAME_BYTES);
+            const uint64_t end_us = rx->received_us[NV1_FRAME_BYTES - 1U];
             DropBytes(rx, NV1_FRAME_BYTES);
-            return HandleNv1Frame(rx, nv_frame, host_ns, mono_us);
+            return HandleNv1Frame(rx, nv_frame, end_us, mono_us);
         }
 
         DropBytes(rx, 1U);
@@ -231,16 +233,14 @@ int nv1_feed(Nv1Receiver *rx, uint8_t byte, uint64_t host_ns, uint64_t mono_us,
     return saw_error ? -1 : 0;
 }
 
-int nv1_velocity(Nv1Receiver *rx, uint64_t host_ns, uint64_t mono_us,
+int nv1_velocity(Nv1Receiver *rx, uint64_t mono_us,
                  float *vx, float *vy)
 {
     if (vx != NULL) *vx = 0.0f;
     if (vy != NULL) *vy = 0.0f;
     if (rx == NULL || !rx->active) return 0;
 
-    if (host_ns == 0ULL ||
-        host_ns >= rx->active_expires_ns ||
-        mono_us >= rx->active_local_deadline_us) {
+    if (mono_us >= rx->active_local_deadline_us) {
         nv1_revoke_active(rx);
         return 0;
     }
