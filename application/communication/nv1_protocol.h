@@ -11,7 +11,7 @@
 #define NV1_FRAME_BYTES 34U
 #define NV1_SP_FRAME_BYTES 37U
 #define NV1_MAX_TTL_NS 100000000ULL /* 100 ms */
-#define NV1_MAX_SPEED_M_S 1.0f
+#define NV1_MAX_SPEED_M_S 2.5f
 
 typedef void (*Nv1VisionHandler)(const uint8_t frame[NV1_SP_FRAME_BYTES]);
 
