@@ -14,9 +14,9 @@
 #define G_si 698
 // clang-format on
 
-#define ONE_FOURTH 250
-#define ONE_FOURTH_HALF 125
-#define ONE_FOURTH_HALF_HALF 63
+#define ONE_FOURTH 500
+#define ONE_FOURTH_HALF 250
+#define ONE_FOURTH_HALF_HALF 125
 
 #define NOTE_NUM 300
 static Note Notes[NOTE_NUM];  // Array of notes

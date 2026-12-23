@@ -34,6 +34,11 @@ float DWT_GetDeltaT(uint32_t *cnt_last);
 float DWT_GetTimeline_ms(void);
 
 /**
+ * @brief  上电以来的单调 64 位时间轴，单位 us（中断安全）
+ */
+uint64_t DWT_GetTimeline_us(void);
+
+/**
  * @brief  阻塞忙等，单位 s
  */
 void DWT_Delay(float seconds);

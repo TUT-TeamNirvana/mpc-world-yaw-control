@@ -304,6 +304,70 @@ void PowerRlsUpdate(PowerRls *rls, const float sample[2], float measured_loss_w)
     memcpy(rls->covariance, updated, sizeof(updated));
 }
 
+uint8_t PowerRlsTryUpdate(
+    PowerRls *rls,
+    PowerControllerConfig *config,
+    const int16_t feedback_current[POWER_MOTOR_COUNT],
+    const float feedback_rpm[POWER_MOTOR_COUNT],
+    float measured_power_w,
+    uint8_t has_previous_power,
+    float previous_measured_power_w,
+    uint8_t feedback_valid)
+{
+    size_t i;
+    float mech_power_w = 0.0f;
+    float sample[2] = {0.0f, 0.0f};
+    float measured_loss_w;
+
+    if (rls == NULL || config == NULL || feedback_current == NULL || feedback_rpm == NULL)
+        return 0U;
+    if (!feedback_valid || !isfinite(measured_power_w))
+        return 0U;
+    if (config->reduction_ratio <= 0.0f || config->current_command_max <= 0)
+        return 0U;
+    if (measured_power_w < POWER_RLS_MIN_MEASURED_POWER_W)
+        return 0U;
+    if (has_previous_power &&
+        (!isfinite(previous_measured_power_w) ||
+         fabsf(measured_power_w - previous_measured_power_w) > POWER_RLS_MAX_POWER_STEP_W))
+        return 0U;
+
+    for (i = 0; i < POWER_MOTOR_COUNT; ++i)
+    {
+        float torque;
+        float omega;
+        if (!isfinite(feedback_rpm[i])) return 0U;
+        torque = PowerCurrentCommandToTorque(config, feedback_current[i]);
+        omega = PowerRpmToOutputRadPerSec(config, feedback_rpm[i]);
+        mech_power_w += torque * omega;
+        sample[0] += fabsf(omega);
+        sample[1] += torque * torque;
+    }
+
+    /* 过滤再生制动净负功与静止无激励状态，避免瞬态相位差带偏参数。 */
+    if (mech_power_w < 0.0f) return 0U;
+    if (sample[0] <= POWER_EPSILON && sample[1] <= POWER_EPSILON) return 0U;
+
+    measured_loss_w = measured_power_w - mech_power_w - config->p0;
+    if (!isfinite(measured_loss_w) ||
+        measured_loss_w < POWER_RLS_MIN_LOSS_W ||
+        measured_loss_w > POWER_RLS_MAX_LOSS_W)
+        return 0U;
+
+    PowerRlsUpdate(rls, sample, measured_loss_w);
+    if (!isfinite(rls->parameter[0]) || !isfinite(rls->parameter[1]))
+    {
+        PowerRlsReset(rls, POWER_RLS_INIT_DELTA, config->k1, config->k2);
+        return 0U;
+    }
+
+    rls->parameter[0] = ClampFloat(rls->parameter[0], POWER_RLS_K1_MIN, POWER_RLS_K1_MAX);
+    rls->parameter[1] = ClampFloat(rls->parameter[1], POWER_RLS_K2_MIN, POWER_RLS_K2_MAX);
+    config->k1 = rls->parameter[0];
+    config->k2 = rls->parameter[1];
+    return 1U;
+}
+
 /* ---------------- shaobing_base omni-chassis adapter ---------------- */
 #ifndef POWER_MODULE_STANDALONE
 #if CHASSIS_TYPE == CHASSIS_OMNI_WHEEL
@@ -319,8 +383,14 @@ extern PID_t chassis_pid;
 static PowerControllerConfig chassis_power_config;
 static PowerControllerOutput chassis_power_debug;
 static PowerEnergyStatus chassis_energy_debug;
+static PowerRls chassis_power_rls;
 static uint8_t chassis_power_initialized;
 static uint8_t chassis_energy_boost_enabled = 1U;
+static uint32_t chassis_cap_feedback_count;
+static uint32_t chassis_rls_last_cap_fdb_count;
+static uint32_t chassis_rls_update_count;
+static float chassis_rls_prev_power_w;
+static uint8_t chassis_rls_has_prev_power;
 
 #define POWER_ENERGY_REFEREE_SURVIVAL_J     50.0f
 #define POWER_ENERGY_REFEREE_FULL_J         60.0f
@@ -391,6 +461,7 @@ static float PowerEnergyUpdate(void)
 
     memset(&cap, 0, sizeof(cap));
     GetSupCapMeasure(&cap);
+    chassis_cap_feedback_count = cap.feedback_count;
     const uint8_t cap_valid =
         cap.feedback_count > 0U &&
         (uint32_t)(now - cap.last_fdb_time) < SUP_CAP_FEEDBACK_TIMEOUT_MS &&
@@ -499,6 +570,7 @@ void PowerEnergySetBoostEnabled(uint8_t enabled)
 void ChassisPowerLimit(void)
 {
     PowerControllerInput input;
+    int16_t feedback_current[POWER_MOTOR_COUNT];
     size_t i;
 
     // 首次调用时用默认参数初始化配置（k1/k2/p0、M3508 电机参数等）
@@ -506,6 +578,13 @@ void ChassisPowerLimit(void)
     {
         PowerControllerConfigDefault(&chassis_power_config);
         chassis_power_config.current_command_max = (int16_t)MAX_OUT_OMNI_VEL;
+        PowerRlsInit(
+            &chassis_power_rls, POWER_RLS_INIT_DELTA, POWER_RLS_LAMBDA,
+            chassis_power_config.k1, chassis_power_config.k2);
+        chassis_rls_last_cap_fdb_count = 0U;
+        chassis_rls_update_count = 0U;
+        chassis_rls_prev_power_w = 0.0f;
+        chassis_rls_has_prev_power = 0U;
         chassis_power_initialized = 1U;
     }
 
@@ -521,9 +600,35 @@ void ChassisPowerLimit(void)
         input.speed_rpm[i] = chassis.feedback[i] / RPM_TO_OMEGA;     // 实测转速：rad/s → rpm
         input.current_command[i] = FloatToCurrentCommand(
             chassis.wheel[i].set.curr, chassis_power_config.current_command_max);  // 量化电流指令
+        feedback_current[i] = FloatToCurrentCommand(
+            chassis.wheel[i].fdb.curr, chassis_power_config.current_command_max);  // 实测反馈电流
         /* 速度环 Kp 同步换算成 rpm 单位，保证限幅时“速度误差→电流修正”比例一致。 */
         chassis_power_config.speed_kp[i] = chassis_pid.wheel_velocity[i].Kp * RPM_TO_OMEGA;
     }
+
+    /* 仅在收到新的有效超电 0x051 帧时运行门控 RLS，避免 500Hz 重复喂入同一帧。 */
+    if (!chassis_energy_debug.cap_feedback_valid)
+    {
+        chassis_rls_has_prev_power = 0U;
+    }
+    else if (chassis_cap_feedback_count != chassis_rls_last_cap_fdb_count)
+    {
+        if (PowerRlsTryUpdate(
+                &chassis_power_rls, &chassis_power_config,
+                feedback_current, input.speed_rpm,
+                chassis_energy_debug.measured_chassis_power_w,
+                chassis_rls_has_prev_power, chassis_rls_prev_power_w,
+                chassis_energy_debug.cap_feedback_valid))
+        {
+            chassis_rls_update_count++;
+        }
+        chassis_rls_last_cap_fdb_count = chassis_cap_feedback_count;
+        chassis_rls_prev_power_w = chassis_energy_debug.measured_chassis_power_w;
+        chassis_rls_has_prev_power = 1U;
+    }
+    chassis_energy_debug.rls_k1 = chassis_power_config.k1;
+    chassis_energy_debug.rls_k2 = chassis_power_config.k2;
+    chassis_energy_debug.rls_update_count = chassis_rls_update_count;
 
     /* 调用完整功率分配算法，超功率时直接反解各轮允许的电流指令。 */
     PowerControllerApply(

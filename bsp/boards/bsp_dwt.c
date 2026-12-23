@@ -49,14 +49,24 @@ float DWT_GetDeltaT(uint32_t *cnt_last)
 
 float DWT_GetTimeline_ms(void)
 {
+    return (float)((double)DWT_GetTimeline_us() * 0.001);
+}
+
+uint64_t DWT_GetTimeline_us(void)
+{
+    const uint32_t primask = __get_PRIMASK();
+    __disable_irq();
     if (!dwt_ready)
         DWT_Init();
-
     const uint32_t now = DWT->CYCCNT;
     cyccnt_total += (uint32_t)(now - cyccnt_last);
     cyccnt_last = now;
+    const uint64_t total_cycles = cyccnt_total;
+    __set_PRIMASK(primask);
 
-    return (float)((double)cyccnt_total * 1000.0 / (double)SystemCoreClock);
+    const uint32_t cycles_per_us = SystemCoreClock / 1000000U;
+    if (cycles_per_us == 0U) return 0ULL;
+    return total_cycles / (uint64_t)cycles_per_us;
 }
 
 void DWT_Delay(float seconds)

@@ -182,12 +182,21 @@ typedef struct {
     bool search_world_goal_valid;   /* 锁存时 world_pose 有效；无效则退回相对角锁存 */
     uint32_t search_settled_ms;     /* Mode3 到达目标且世界系降速后的持续稳定起始时间戳 */
     bool search_settle_timing;
+    bool nv1_authorized;            /* NV1 导航控制权是否放行 */
+    bool nv1_active;                /* 本周期 NV1 速度有效且通过变换 */
+    float nv1_theta_rad;            /* 雷达随动的大 Yaw 相对底盘角 (rad) */
+    float nv1_gimbal_vx;            /* NV1 原始云台水平系 vx (m/s) */
+    float nv1_gimbal_vy;            /* NV1 原始云台水平系 vy (m/s) */
+    float nv1_base_vx;              /* 一次变换后的车体系 vx_base (m/s) */
+    float nv1_base_vy;              /* 一次变换后的车体系 vy_base (m/s) */
 #endif
 } DoubleYawControl_t;
 
 typedef struct {
     float ff_lpf_rad_s;
     float last_rate_cmd_rad_s;
+    bool follow_active;
+    float rebound_guard_s;
 } BigYawControllerState_t;
 
 typedef struct {
@@ -324,6 +333,8 @@ static void BigYawControllerReset(BigYawControllerState_t *state)
     if (state == NULL) return;
     state->ff_lpf_rad_s = 0.0f;
     state->last_rate_cmd_rad_s = 0.0f;
+    state->follow_active = false;
+    state->rebound_guard_s = 0.0f;
 }
 
 static float BigYawApplySoftDeadband(float error_rad, float deadband_rad)
@@ -350,29 +361,63 @@ static float BigYawStepControl(BigYawControllerState_t *state,
     if (!isfinite(small_rate_ff_rad_s)) small_rate_ff_rad_s = 0.0f;
     if (!isfinite(chassis_comp_rad_s)) chassis_comp_rad_s = 0.0f;
 
-    const float eff_err = use_deadband
-        ? BigYawApplySoftDeadband(angle_error_rad, BIG_YAW_SOFT_DEADBAND_RAD)
-        : angle_error_rad;
+    float eff_err = angle_error_rad;
+    if (use_deadband) {
+        const float abs_err = fabsf(angle_error_rad);
+        if (state->rebound_guard_s > 0.0f) {
+            state->rebound_guard_s = fmaxf(0.0f, state->rebound_guard_s - dt_s);
+        }
+        if (!state->follow_active) {
+            const float wake_threshold = BIG_YAW_SOFT_DEADBAND_RAD
+                + (state->rebound_guard_s > 0.0f ? BIG_YAW_FOLLOW_REBOUND_MARGIN_RAD : 0.0f);
+            if (abs_err > wake_threshold) {
+                state->follow_active = true;
+                state->rebound_guard_s = 0.0f;
+            }
+        } else if (abs_err <= BIG_YAW_FOLLOW_EXIT_DEADBAND_RAD) {
+            state->follow_active = false;
+            state->rebound_guard_s = BIG_YAW_FOLLOW_REBOUND_GUARD_S;
+        }
+        eff_err = state->follow_active
+            ? BigYawApplySoftDeadband(angle_error_rad, BIG_YAW_FOLLOW_REF_DEADBAND_RAD)
+            : 0.0f;
+    } else {
+        state->follow_active = false;
+        state->rebound_guard_s = 0.0f;
+    }
     const float kp = use_deadband ? BIG_YAW_ANGLE_KP : BIG_YAW_SEARCH_KP;
-    float p_term = kp * eff_err;
-    if (!use_deadband && BIG_YAW_SEARCH_BRAKE_ACCEL_RAD_S2 > 0.0f) {
-        const float v_brake = sqrtf(
-            2.0f * BIG_YAW_SEARCH_BRAKE_ACCEL_RAD_S2 * fabsf(eff_err));
+    const float brake_accel = use_deadband
+        ? BIG_YAW_FOLLOW_BRAKE_ACCEL_RAD_S2
+        : BIG_YAW_SEARCH_BRAKE_ACCEL_RAD_S2;
+    float soft_scale = 1.0f;
+    if (use_deadband && BIG_YAW_FOLLOW_SOFT_ZONE_RAD > 0.0f) {
+        soft_scale = Clamp(fabsf(eff_err) / BIG_YAW_FOLLOW_SOFT_ZONE_RAD, 0.0f, 1.0f);
+    }
+    float p_term = kp * eff_err * soft_scale;
+    if (brake_accel > 0.0f) {
+        const float v_brake = sqrtf(2.0f * brake_accel * fabsf(eff_err));
         p_term = Clamp(p_term, -v_brake, v_brake);
     }
 
-    const float clamped_small_ff = Clamp(
+    /* 追随模式下仅当越过死区且小 Yaw 速度与误差同号（确实继续向外甩）时才喂前馈，
+     * 死区内及折返瞬间前馈目标归零，避免高频左右点动把大 Yaw 激震。 */
+    float gated_small_ff = Clamp(
         small_rate_ff_rad_s, -BIG_YAW_RATE_FF_MAX_RAD_S, BIG_YAW_RATE_FF_MAX_RAD_S);
+    if (use_deadband && (eff_err == 0.0f || (eff_err * gated_small_ff) <= 0.0f)) {
+        gated_small_ff = 0.0f;
+    }
     if (BIG_YAW_FF_LPF_TAU_S > 0.0f) {
         const float alpha = dt_s / (BIG_YAW_FF_LPF_TAU_S + dt_s);
-        state->ff_lpf_rad_s += alpha * (clamped_small_ff - state->ff_lpf_rad_s);
+        state->ff_lpf_rad_s += alpha * (gated_small_ff - state->ff_lpf_rad_s);
     } else {
-        state->ff_lpf_rad_s = clamped_small_ff;
+        state->ff_lpf_rad_s = gated_small_ff;
     }
 
     const float clamped_chassis_ff = Clamp(
         chassis_comp_rad_s, -BIG_YAW_SPIN_RATE_FF_MAX_RAD_S, BIG_YAW_SPIN_RATE_FF_MAX_RAD_S);
-    const float ff_term = BIG_YAW_RATE_FF_KV * state->ff_lpf_rad_s + clamped_chassis_ff;
+    /* 小 Yaw 速度前馈在短程缓坡内按线性过渡，避免平方衰减把刚出死区的前馈过度压死；底盘补偿不衰减。 */
+    const float scaled_small_ff = state->ff_lpf_rad_s * soft_scale;
+    const float ff_term = BIG_YAW_RATE_FF_KV * scaled_small_ff + clamped_chassis_ff;
     const float raw_rate = p_term + ff_term;
     const float target_rate = Clamp(
         raw_rate, -BIG_YAW_SPEED_MAX_RAD_S, BIG_YAW_SPEED_MAX_RAD_S);
@@ -979,9 +1024,26 @@ static bool HoldNavigationOnLinkGlitch(void)
     return true;
 }
 
+#if PC_LINK_ENABLE
+/* 台架验收前默认开启底盘执行器隔离：1=仅解码/仲裁/变换并打印RTT，不驱动下板底盘；
+ * 台架验收通过后改为 0 即可放行 NV1 平移速度到底盘。 */
+#ifndef NV1_ACTUATOR_ISOLATE
+#define NV1_ACTUATOR_ISOLATE 1
+#endif
+#endif
+
 static void UpdateRemoteNavigation(void)
 {
     memset(&double_yaw.navigation, 0, sizeof(double_yaw.navigation));
+#if PC_LINK_ENABLE
+    double_yaw.nv1_authorized = false;
+    double_yaw.nv1_active = false;
+    double_yaw.nv1_theta_rad = 0.0f;
+    double_yaw.nv1_gimbal_vx = 0.0f;
+    double_yaw.nv1_gimbal_vy = 0.0f;
+    double_yaw.nv1_base_vx = 0.0f;
+    double_yaw.nv1_base_vy = 0.0f;
+#endif
     if (!RcInputEnabled()) {
         /* 初始化未完成：遥感与键鼠全部屏蔽，导航置无效，底盘保持不动。 */
         double_yaw.held_nav_valid = false;
@@ -1055,30 +1117,39 @@ static void UpdateRemoteNavigation(void)
     }
 
 #if PC_LINK_ENABLE
-    /* MiniPC 0xA6 导航：线上 G 系；用大Yaw平台航向与相对角求 yaw_B 后转到 B 系发布。
-     * 不改写 SpVision 字段。姿态无效或导航超时（nav_valid=0）则保持遥控结果。 */
-    if (double_yaw.pc.nav_valid && double_yaw.world_pose_valid) {
-        const float yaw_B = WrapAngle(
-            double_yaw.world_pose.platform_yaw - big_yaw.debug.relative_angle_rad);
-        float vx_b = 0.0f, vy_b = 0.0f, wz_b = 0.0f;
-        if (PcNavGroundToBody(yaw_B, double_yaw.pc.nav.vx, double_yaw.pc.nav.vy,
-                              double_yaw.pc.nav.wz, &vx_b, &vy_b, &wz_b)) {
-            const float length = hypotf(vx_b, vy_b);
-            if (length > DOUBLE_YAW_CHASSIS_RC_MAX_SPEED && length > 1e-6f) {
-                const float scale = DOUBLE_YAW_CHASSIS_RC_MAX_SPEED / length;
+    /* NV1 导航平移接入：
+     * - 雷达随动大 Yaw 平台，相对底盘角 theta = big_yaw.debug.relative_angle_rad（俯视逆时针为正）。
+     * - 仅在电控允许（非急停 + 视觉授权档 + 人工平移摇杆/WASD 为零）且双时钟有效时生效。
+     * - 仅更新平移 (vx, vy)，不改变云台、小陀螺 wz、射击或遥控模式；失效时立即撤销不沿用旧目标。 */
+    const bool manual_translating =
+        fabsf(vx_small) > 1e-4f || fabsf(vy_small) > 1e-4f;
+    const bool nav_authorized =
+        VisionAuthorized() && !manual_translating &&
+        big_yaw.debug.ready && isfinite(big_yaw.debug.relative_angle_rad);
+    double_yaw.nv1_authorized = nav_authorized;
+
+    float nv_vx = 0.0f, nv_vy = 0.0f;
+    const bool nv_valid = (PcUsbReadNavVelocity(&nv_vx, &nv_vy) != 0);
+    if (nav_authorized && nv_valid) {
+        const float theta = big_yaw.debug.relative_angle_rad;
+        float vx_b = 0.0f, vy_b = 0.0f;
+        if (nv1_gimbal_to_base(theta, nv_vx, nv_vy, &vx_b, &vy_b)) {
+            const float nav_speed = hypotf(vx_b, vy_b);
+            if (nav_speed > DOUBLE_YAW_CHASSIS_RC_MAX_SPEED && nav_speed > 1e-6f) {
+                const float scale = DOUBLE_YAW_CHASSIS_RC_MAX_SPEED / nav_speed;
                 vx_b *= scale;
                 vy_b *= scale;
             }
-            if (fabsf(wz_b) > CHASSIS_RC_MAX_VELOCITY) {
-                wz_b = copysignf(CHASSIS_RC_MAX_VELOCITY, wz_b);
-            }
+            double_yaw.nv1_active = true;
+            double_yaw.nv1_theta_rad = theta;
+            double_yaw.nv1_gimbal_vx = nv_vx;
+            double_yaw.nv1_gimbal_vy = nv_vy;
+            double_yaw.nv1_base_vx = vx_b;
+            double_yaw.nv1_base_vy = vy_b;
+#if !NV1_ACTUATOR_ISOLATE
             double_yaw.navigation.vx_m_s = vx_b;
             double_yaw.navigation.vy_m_s = vy_b;
-            if (double_yaw.navigation.mode != BOARD_MODE_SPIN) {
-                double_yaw.navigation.wz_rad_s = wz_b;
-                double_yaw.spin_wz_output_rad_s = wz_b;
-            }
-            double_yaw.navigation.valid = true;
+#endif
         }
     }
 #endif
@@ -1628,6 +1699,16 @@ static void LogDiag(void)
             "[q] flu=%ld,%ld,%ld,%ld",
             DIAG_MRAD(q[0]), DIAG_MRAD(q[1]), DIAG_MRAD(q[2]), DIAG_MRAD(q[3]));
     }
+    LOGINFO(
+        "[nv1-ctrl] iso=%u auth=%u act=%u th=%ld gv=%ld,%ld bv=%ld,%ld",
+        (unsigned)NV1_ACTUATOR_ISOLATE,
+        (unsigned)double_yaw.nv1_authorized,
+        (unsigned)double_yaw.nv1_active,
+        DIAG_MRAD(double_yaw.nv1_theta_rad),
+        (long)(double_yaw.nv1_gimbal_vx * 1000.0f),
+        (long)(double_yaw.nv1_gimbal_vy * 1000.0f),
+        (long)(double_yaw.nv1_base_vx * 1000.0f),
+        (long)(double_yaw.nv1_base_vy * 1000.0f));
 #endif
 
     /* 灵足收发诊断。判读顺序：
@@ -2040,6 +2121,33 @@ void GimbalConsole(void)
  *                 2. Pitch uses the EL05 motion handshake and calibrated homing.
  *                 3. 下板：发布导航速度与大 Yaw 目标航向控制快照。
  */
+#if PC_LINK_ENABLE
+/* 视觉发弹门控帧龄放宽到 80ms，避免 30Hz 偶发抖动导致拨弹盘频繁启停与卡弹宽限期复位；
+ * 切档/急停/mode!=2 仍在下一个 2ms 周期立即停火。 */
+#ifndef DOUBLE_YAW_VISION_FIRE_MAX_AGE_MS
+#define DOUBLE_YAW_VISION_FIRE_MAX_AGE_MS 80U
+#endif
+typedef struct {
+    bool allowed;
+    uint32_t gimbal_now_ms;
+    uint32_t command_received_ms;
+} GimbalVisionFireSnapshot_t;
+static GimbalVisionFireSnapshot_t vision_fire_snapshot;
+
+static bool ComputeGimbalVisionFireAllowed(void)
+{
+    /* 仅左上允许视觉开火；左中跟随不发弹，左下纯遥控时即使 mode=2 也返回 false。 */
+    const bool stick_fire_ok = !VISION_REMOTE_INTERLOCK_ENABLE ||
+        (RcInputEnabled() && switch_is_up(double_yaw.rc.rc.s[RC_SW_LEFT]));
+    return stick_fire_ok && double_yaw.init_complete && double_yaw.active &&
+        double_yaw.world_selected && double_yaw.world_output.fire_allowed &&
+        double_yaw.pc.command_valid &&
+        double_yaw.pc.command.mode == SP_VISION_AIM_FIRE &&
+        (uint32_t)(double_yaw.now - double_yaw.pc.command_received_ms) <
+            DOUBLE_YAW_VISION_FIRE_MAX_AGE_MS;
+}
+#endif
+
 void GimbalSendCmd(void)
 {
     /* 小 Yaw 使用 4 电机分组发送，先按 ID 定位到对应槽位写入电流指令。 */
@@ -2167,10 +2275,20 @@ void GimbalSendCmd(void)
         .valid = !double_yaw.motor.offline,
     };
     if (LingzuPitchOnline()) state.flags |= UPPER_PITCH_ONLINE;
-    if (GimbalVisionFireAllowed()) state.flags |= UPPER_AUTO_AIM_ACTIVE;
+#if PC_LINK_ENABLE
+    const GimbalVisionFireSnapshot_t fire_snap = {
+        .allowed = ComputeGimbalVisionFireAllowed(),
+        .gimbal_now_ms = double_yaw.now,
+        .command_received_ms = double_yaw.pc.command_received_ms,
+    };
+    if (fire_snap.allowed) state.flags |= UPPER_AUTO_AIM_ACTIVE;
+#endif
     uint32_t mask = __get_PRIMASK();
     __disable_irq();
     upper_state_snapshot = state;
+#if PC_LINK_ENABLE
+    vision_fire_snapshot = fire_snap;
+#endif
     __set_PRIMASK(mask);
 #if PC_LINK_ENABLE
     PublishWorldTrace(motor_tx==HAL_OK);
@@ -2180,14 +2298,16 @@ void GimbalSendCmd(void)
 bool GimbalVisionFireAllowed(void)
 {
 #if PC_LINK_ENABLE
-    /* 仅左上允许视觉开火；左中跟随不发弹，左下纯遥控时即使 mode=2 也返回 false。 */
-    const bool stick_fire_ok = !VISION_REMOTE_INTERLOCK_ENABLE ||
-        (RcInputEnabled() && switch_is_up(double_yaw.rc.rc.s[RC_SW_LEFT]));
-    return stick_fire_ok && double_yaw.init_complete && double_yaw.active && double_yaw.world_selected &&
-        double_yaw.world_output.fire_allowed &&
-        double_yaw.pc.command_valid && double_yaw.pc.command.mode == SP_VISION_AIM_FIRE &&
-        (uint32_t)(HAL_GetTick()-double_yaw.pc.command_received_ms)<WORLD_YAW_REFERENCE_MAX_AGE_MS &&
-        (uint32_t)(HAL_GetTick()-double_yaw.now)<=DOUBLE_YAW_CONTROL_MAX_GAP_MS;
+    GimbalVisionFireSnapshot_t snap;
+    const uint32_t mask = __get_PRIMASK();
+    __disable_irq();
+    snap = vision_fire_snapshot;
+    __set_PRIMASK(mask);
+
+    const uint32_t now = HAL_GetTick();
+    return snap.allowed &&
+        (uint32_t)(now - snap.command_received_ms) < DOUBLE_YAW_VISION_FIRE_MAX_AGE_MS &&
+        (uint32_t)(now - snap.gimbal_now_ms) <= DOUBLE_YAW_CONTROL_MAX_GAP_MS;
 #else
     return false;
 #endif

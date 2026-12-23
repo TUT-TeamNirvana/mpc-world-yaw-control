@@ -39,6 +39,7 @@
 #include "voltage_task.h"
 #include "shoot_task.h"
 #include "music_task.h"
+#include "oled_task.h"
 #include "move_test.h"
 #include "develop_task.h"
 #include "SupCap.h"
@@ -69,6 +70,10 @@ osThreadId shootTaskHandle;
 
 
 osThreadId musicTaskHandle;
+
+#if (__OLED_ON)
+osThreadId oledTaskHandle;
+#endif
 
 #if (__DEVELOP)
 osThreadId developTaskHandle;
@@ -232,6 +237,12 @@ void MX_FREERTOS_Init(void) {
     // 音乐任务：控制蜂鸣器播放音效
     osThreadDef(musicTask, music_task, osPriorityNormal, 0, 256);
     musicTaskHandle = osThreadCreate(osThread(musicTask), NULL);
+
+#if (__OLED_ON)
+    // OLED 显示任务：低优先级 10Hz I2C2 DMA 刷屏，显示发弹量与视觉→发射完毕耗时
+    osThreadDef(oledTask, oled_task, osPriorityLow, 0, 256);
+    oledTaskHandle = osThreadCreate(osThread(oledTask), NULL);
+#endif
 
 #if (__DEVELOP)
     // 开发测试任务：当前用于超级电容独立测试，仅 __DEVELOP 开启时创建

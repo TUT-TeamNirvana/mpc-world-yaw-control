@@ -127,6 +127,8 @@ add_executable(StandardRobotpp_master
         application/communication/pc_aim.c
         application/communication/pc_usb_link.c
         application/communication/pc_usb_link.h
+        application/communication/nv1_protocol.c
+        application/communication/nv1_protocol.h
         application/communication/sp_vision_protocol.c
         application/communication/sp_vision_protocol.h
         application/communication/supervisory_computer_cmd.h

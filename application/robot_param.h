@@ -42,8 +42,10 @@
 #define __TUNING 0                 // 调参模式
 #if (ROBOT_BOARD_ROLE == BOARD_ROLE_GIMBAL)
 #define __MUSIC_ON 1               // 上板开启蜂鸣器任务（用于灵足电机掉线报警）
+#define __OLED_ON 1                // 上板开启 I2C2 OLED 显示发弹量与视觉→发射耗时
 #else
 #define __MUSIC_ON 0               // 下板默认关闭音乐
+#define __OLED_ON 0                // 下板默认关闭 OLED
 #endif
 #define __TUNING_MODE TUNING_NONE  // 调参模式
 #define __HEAT_IMU 1  // 加热IMU(防止Debug时因断点导致pid失效产生过热，烧坏IMU)

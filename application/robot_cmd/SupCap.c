@@ -102,6 +102,17 @@ void SupCapControlStep(
     {
         p_sup_cap->state = SUP_CAP_STATE_FAULT;
         RequireDisableConfirmation(p_sup_cap, measure);
+        /* 仅对超电主动上报的故障位发受限软复位脉冲（2s 冷却、最多 3 次、全程禁 DCDC）。 */
+        if ((measure->status_flags & SUP_CAP_FAULT_MASK) != 0U &&
+            p_sup_cap->fault_restart_attempts < SUP_CAP_FAULT_RESTART_MAX_ATTEMPTS &&
+            (p_sup_cap->fault_restart_attempts == 0U ||
+             (uint32_t)(now - p_sup_cap->last_restart_time) >=
+                 SUP_CAP_FAULT_RESTART_COOLDOWN_MS))
+        {
+            p_sup_cap->set.system_restart = true;
+            p_sup_cap->last_restart_time = now;
+            p_sup_cap->fault_restart_attempts++;
+        }
         return;
     }
 
@@ -135,6 +146,10 @@ void SupCapControlStep(
     p_sup_cap->set.enable_dcdc = true;
     p_sup_cap->state = measure->output_disabled ?
         SUP_CAP_STATE_ENABLE_REQUESTED : SUP_CAP_STATE_RUNNING;
+    if (p_sup_cap->state == SUP_CAP_STATE_RUNNING)
+    {
+        p_sup_cap->fault_restart_attempts = 0U;
+    }
 }
 
 void SupCapRecordTxResult(SupCap_s *p_sup_cap, bool success, uint32_t now)
